@@ -212,7 +212,9 @@
     text(byId("exp1-meta"), meta);
     const cautions = [];
     if (metadata.smoke === true) cautions.push(t("流程测试：这些数值只用于检查训练与评测是否跑通，不能作为动机验证结果。", "Smoke test: these values check the training and evaluation pipeline only; they are not evidence for the motivation claims."));
-    if (metadata.convergence_validated === false) cautions.push(t("尚未验证收敛：矩阵完整不代表伙伴已收敛或达到最佳响应。", "Convergence has not been validated: a complete matrix does not establish converged partners or best responses."));
+    if (metadata.convergence_validated === false) cautions.push(metadata.empirical_stability === false
+      ? t("整体收敛检验未通过：部分伙伴未达到预设经验稳定性门槛，不能把完整矩阵视作最佳响应已有效。", "The overall convergence check did not pass: some partners did not meet the predefined empirical stability criteria. A complete matrix does not establish valid best responses.")
+      : t("尚未验证收敛：矩阵完整不代表伙伴已收敛或达到最佳响应。", "Convergence has not been validated: a complete matrix does not establish converged partners or best responses."));
     byId("exp1-caution").hidden = cautions.length === 0;
     text(byId("exp1-caution"), cautions.join(" "));
     if (!values.length) text(byId("cell-detail"), t("等待实测矩阵；灰紫色斜线表示缺失，并非零回报。", "Awaiting a measured matrix. Hatched cells indicate missing values, not zero returns."));
