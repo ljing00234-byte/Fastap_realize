@@ -39,6 +39,7 @@ class ExperimentConfig:
     resume: bool = False
     evaluate_only: bool = False
     smoke: bool = False
+    retain_policy_checkpoints: bool = False
 
 
 def utc_now():
@@ -272,11 +273,19 @@ def run_experiment(run_dir, config: ExperimentConfig):
                 validation_returns = trainer.evaluate_cells(runner.train_state.params, training_cells(partner_id),
                                                             episodes=config.validation_episodes,
                                                             seed=2_000_000 + config.seed)
-                atomic_json(directory / "checkpoint.json", {
+                checkpoint_record = {
                     "partner_id": partner_id, "partner_label": label, "environment_steps": steps,
                     "update": update_count, "training_cells": training_cells(partner_id),
                     "time": utc_now(), "validation": validation_returns,
-                    "checkpoint_selection": "final checkpoint; validation is descriptive only"})
+                    "shaping_weight": metrics["shaping_weight"],
+                    "learning_rate": metrics["learning_rate"],
+                    "checkpoint_selection": "final checkpoint; validation is descriptive only"}
+                atomic_json(directory / "checkpoint.json", checkpoint_record)
+                with (directory / "validation.jsonl").open("a") as stream:
+                    stream.write(json.dumps(checkpoint_record, allow_nan=False) + "\n")
+                if config.retain_policy_checkpoints:
+                    atomic_bytes(directory / f"policy-{steps}.msgpack",
+                                 serialization.to_bytes(jax.device_get(runner.train_state.params)))
                 next_checkpoint = (steps // config.checkpoint_interval_steps + 1) * config.checkpoint_interval_steps
                 # Keep elapsed time and accumulated steps on the same window.
                 # Checkpoint/validation overhead belongs to wall-clock throughput.
@@ -319,6 +328,7 @@ def main(argv=None):
     parser.add_argument("--num-minibatches", type=int, default=4)
     parser.add_argument("--hidden-size", type=int, default=128)
     parser.add_argument("--learning-rate", type=float, default=2.5e-4)
+    parser.add_argument("--entropy-coefficient", type=float, default=0.01)
     parser.add_argument("--shaping-coefficient", type=float, default=1.0)
     parser.add_argument("--shaping-fraction", type=float, default=0.5)
     parser.add_argument("--eval-episodes", type=int, default=100)
@@ -331,19 +341,22 @@ def main(argv=None):
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--evaluate-only", action="store_true")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--retain-policy-checkpoints", action="store_true")
     args = parser.parse_args(argv)
     partner_ids = tuple(range(20)) if args.partners == "all" else tuple(dict.fromkeys(int(x) for x in args.partners.split(",")))
     ppo = PPOConfig(steps_per_partner=args.steps_per_partner, num_envs=args.num_envs,
                     rollout_length=args.rollout_length, update_epochs=args.update_epochs,
                     num_minibatches=args.num_minibatches, hidden_size=args.hidden_size,
-                    learning_rate=args.learning_rate, shaping_coefficient=args.shaping_coefficient,
+                    learning_rate=args.learning_rate, entropy_coefficient=args.entropy_coefficient,
+                    shaping_coefficient=args.shaping_coefficient,
                     shaping_fraction=args.shaping_fraction, eval_batch_size=args.eval_batch_size)
     config = ExperimentConfig(ppo=ppo, seed=args.seed, partner_ids=partner_ids,
                               eval_episodes=args.eval_episodes, validation_episodes=args.validation_episodes,
                               checkpoint_interval_steps=args.checkpoint_interval_steps,
                               log_interval_updates=args.log_interval_updates,
                               validation_json=args.validation_json, resume=args.resume,
-                              evaluate_only=args.evaluate_only, smoke=args.smoke)
+                              evaluate_only=args.evaluate_only, smoke=args.smoke,
+                              retain_policy_checkpoints=args.retain_policy_checkpoints)
     if args.smoke:
         config = replace(config, ppo=replace(ppo, steps_per_partner=min(ppo.steps_per_partner, 8192),
                                             num_envs=min(ppo.num_envs, 8), rollout_length=min(ppo.rollout_length, 32)),

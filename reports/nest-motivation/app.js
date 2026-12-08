@@ -130,6 +130,15 @@
   }
   function renderCrossplay() {
     const exp = data && data.experiment1 || {};
+    const metadata = exp.metadata || {};
+    // Optional metadata must not make an otherwise valid report unusable.
+    let normalizedErrors = null;
+    try {
+      const candidate = metadata.normalized_standard_errors;
+      validateMatrix(candidate, 16, 20, "metadata.normalized_standard_errors");
+      if (Array.isArray(candidate) && !candidate.some((row) => row.some((v) => v !== null && v < 0))) normalizedErrors = candidate;
+    } catch (_) { /* Ignore malformed optional uncertainty; never substitute raw SE. */ }
+    const errors = mode === "raw" ? exp.standard_errors : normalizedErrors;
     const matrix = exp[mode === "raw" ? "raw_returns" : "normalized_returns"] || emptyMatrix(16, 20);
     const rows = exp.row_labels || defaultRows, columns = exp.column_labels || defaultColumns;
     const values = matrix.flat().filter((v) => v !== null && Number.isFinite(v));
@@ -157,7 +166,7 @@
         const button = element("button", [missing ? "missing" : "", heldout ? "heldout" : ""].filter(Boolean).join(" "), missing ? "—" : format(value, mode === "raw" ? 1 : 2));
         button.type = "button"; button.tabIndex = row === 0 && col === 0 ? 0 : -1;
         button.dataset.row = row; button.dataset.col = col;
-        const se = mode === "raw" && exp.standard_errors && exp.standard_errors[row][col];
+        const se = errors ? errors[row][col] : null;
         const detail = `${rows[row]} × ${columns[col]} · ${mode === "raw" ? t("原始回报", "Raw return") : t("归一化回报", "Normalized return")}: ${missing ? t("未测或无效", "Not measured or invalid") : format(value, 4)}${Number.isFinite(se) ? ` · SE ${format(se, 4)}` : ""}${heldout ? t(" · 共享伙伴未见 V4", " · V4 unseen by shared partners") : ""}`;
         button.setAttribute("aria-label", detail); button.title = detail;
         applyColor(button, value, maximum);
@@ -187,9 +196,19 @@
     text(byId("exp1-count"), `${values.length} / 320 ${t("格已填充", "cells populated")}`);
     const seeds = exp.seeds || [];
     let meta = seeds.length ? `${t("训练种子", "Training seeds")}: ${seeds.join(", ")}${seeds.length === 1 ? t(" · 单种子预实验", " · Single-seed pilot") : ""}` : t("首轮计划：1 个种子；尚未导入测量值。", "First planned run: one seed. No measurements imported.");
-    const metadata = exp.metadata || {};
     if (metadata.eval_episodes !== undefined) meta += ` · ${metadata.eval_episodes} ${t("回合／配对", "episodes / pair")}`;
     if (Number.isFinite(metadata.requested_steps_per_partner)) meta += ` · ${t("每伙伴计划训练", "Requested training per partner")}: ${format(metadata.requested_steps_per_partner, 0)} ${t("步", "steps")}`;
+    const validSeedList = (value) => Array.isArray(value) && value.every((seed) => typeof seed === "string" || (typeof seed === "number" && Number.isInteger(seed))) && new Set(value).size === value.length;
+    for (const [key, zh, en] of [["tuning_seeds", "调参种子", "Tuning seeds"], ["independent_replication_seeds", "独立复核种子", "Independent replication seeds"]]) {
+      if (validSeedList(metadata[key])) meta += ` · ${t(zh, en)}: ${metadata[key].length ? metadata[key].join(", ") : t("无", "None")}`;
+    }
+    const errorUnit = metadata.standard_error_unit;
+    if (typeof errorUnit === "string" && errorUnit.trim()) {
+      const trainingSeedUnits = ["training_seed", "training_seeds", "across_training_seeds", "across training-seed means; ddof=1; null for one seed"];
+      meta += ` · ${t("标准误口径", "SE unit")}: ${trainingSeedUnits.includes(errorUnit) ? t("按训练种子计算（种子均值的样本标准差／√种子数；单种子不估计）", "Across training seeds (sample SD of seed means / √seed count; unavailable for one seed)") : errorUnit}`;
+    }
+    const stable = metadata.empirically_stable_partners, totalPartners = seeds.length * 20;
+    if (totalPartners && Number.isInteger(stable) && stable >= 0 && stable <= totalPartners) meta += ` · ${t("达到预设稳定性标准的伙伴", "Partners meeting empirical stability criteria")}: ${stable} / ${totalPartners}`;
     text(byId("exp1-meta"), meta);
     const cautions = [];
     if (metadata.smoke === true) cautions.push(t("流程测试：这些数值只用于检查训练与评测是否跑通，不能作为动机验证结果。", "Smoke test: these values check the training and evaluation pipeline only; they are not evidence for the motivation claims."));

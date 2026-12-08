@@ -35,7 +35,7 @@ def initialize_gpu():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path)
-    parser.add_argument("--action", choices=("probe", "validate", "test", "train", "evaluate"), default="train")
+    parser.add_argument("--action", choices=("probe", "validate", "test", "train", "evaluate", "diagnose"), default="train")
     parser.add_argument("--expected-peak-mib", type=int, default=8192)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args, extra = parser.parse_known_args()
@@ -74,6 +74,9 @@ def main():
         import pytest
         selected = extra or ["tests/test_nest_ppo.py", "tests/test_nest_scripts.py", "tests/test_gpu2_monitor.py"]
         raise SystemExit(pytest.main(["-q", *selected]))
+    elif args.action == "diagnose":
+        from nest_motivation.diagnostics import main as diagnose
+        diagnose(["--output-dir", str(run_dir), *extra])
     else:
         from nest_motivation.experiment1 import main as experiment
         experiment([str(run_dir), *(["--evaluate-only"] if args.action == "evaluate" else []), *extra])

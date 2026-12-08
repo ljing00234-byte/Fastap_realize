@@ -76,6 +76,17 @@ python3 -B reports/nest-motivation/export_results.py --empty \
 - `metadata` 保存任意可 JSON 序列化的运行信息。建议包括代码版本、环境版本、动作选择规则、评测开局、脚本清单路径、检查点、真实训练步数与归一化有效性说明。
 - `metadata.requested_steps_per_partner` 显示每个伙伴计划的训练步数，不冒充实际完成步数；`convergence_validated: false` 明确显示“尚未验证收敛”，矩阵完整与训练收敛是两件事；`smoke: true` 将状态和提示明确标为“流程测试”，不作为科学结论。
 
+### 多种子结果与统计口径
+
+多种子汇总继续使用同一份 16×20 数据结构。以下可选 `metadata` 字段会显示在图 1 的元信息中；缺失字段不会自动推断：
+
+- `tuning_seeds`、`independent_replication_seeds`：分别记录参与调参的训练种子和参数冻结后的独立复核种子，格式为不重复的整数或字符串数组。页面分别标注“调参种子”和“独立复核种子”，不把调参结果冒充独立验证。
+- `standard_error_unit`：记录标准误的统计单位。汇总器当前输出 `"across training-seed means; ddof=1; null for one seed"`，页面双语显示为按训练种子计算：先求每个种子的评测均值，再取这些均值的样本标准差除以种子数平方根；仅一个种子时标准误为 `null`。评测回合数不能替代独立训练种子数。其他非空字符串按原文显示。
+- `empirically_stable_partners`：达到预先设定经验稳定性条件的伙伴数量，显示为该数量／`seeds.length × 20`；仅接受不超过总数的非负整数。满足有限预算下的稳定性条件不代表数学意义的最优响应，`convergence_validated: false` 的全局警告仍然保留。
+- `normalized_standard_errors`：可选的 16×20 归一化回报标准误矩阵，元素必须为非负有限数或 `null`。归一化视图只读取该矩阵，原始视图仍读取 `experiment1.standard_errors`；不能用原始回报的标准误替代归一化标准误。整张可选矩阵格式错误时页面忽略它，不影响已有回报显示；缺失值不显示标准误。
+
+聚合统计必须由分析脚本根据实测逐种子数据生成。页面只负责展示，不根据颜色或均值反推稳定性，也不制造标准误。
+
 ## 实验二与三的扩展接口
 
 实验二使用两个各自标明尺度的面板，避免不同量纲的数值直接比较：

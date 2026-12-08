@@ -68,3 +68,38 @@ python3 -B reports/nest-motivation/export_results.py outputs/nest_cc_seed7/cross
 ```
 
 缺失数据和无效归一化值为 `null`，真实零回报为 `0`；页面保留二者区别。所有权重、数据、日志和填入真实结果的页面都在 Git 忽略的 `outputs/` 内，仓库仅保存代码、方案、依赖清单和空白模板。
+
+## 失败诊断与多种子复核
+
+新训练同时记录双方的塑形奖励、学习率，并在 `partners/<name>/validation.jsonl` 追加每个检查点的训练内评测结果。`--retain-policy-checkpoints` 另外保留各检查点策略，避免覆盖历史证据。`--entropy-coefficient` 可显式控制探索正则。原有日志中 `episode_mean_return` 汇总一个日志窗口，而熵与塑形奖励和等字段仅描述窗口最后一次更新，不能混作同一时间尺度。
+
+行为诊断读取冻结策略，仅对该伙伴的训练格子做评测；默认还运行全部 16 格的 STAY 和均匀随机基线。使用原始稀疏任务回报，分别记录双方入锅、取盘、取汤、送餐、动作、位置和持物。移动没有位移可能是转向或接触墙面；交互未改变持物也不必然无效。
+
+```bash
+source scripts/nest-env.sh
+python3 -B scripts/run_nest_experiment1.py outputs/nest_behavior_diagnosis \
+  --action diagnose --source-run outputs/<existing-run> \
+  --partners 1,2,3,13,15,16 --episodes 32 --expected-peak-mib 3072
+```
+
+诊断阶段在种子 7 上校准，独立种子 17、27 使用冻结后的相同配置。候选配置把每伙伴预算增至 3,000 万步，保持 128 个并行环境、128 步 rollout、熵系数 0.01；塑形在预算前半段线性归零，学习率按完整预算退火。预算改变同时放慢两种退火，不能把改善单独归因于更多步数或某一个退火项。共享伙伴的 V4 不参与配置选择。
+
+预先固定的**经验稳定性检查**要求每个训练格子满足：最后三个零塑形检查点均达到手写可行伙伴回报的 80%，三点极差不大于 `max(20, 0.1 × 三点均值)`，并通过独立评测种子的同一回报门槛。零回报平台判失败。专门伙伴还要达到本行已评估候选伙伴最佳回报的 80%，才可作为归一化分母。该门槛只用于筛除明显失效的经验响应，不证明最优响应或 NEST 的策略划分；学习率下降也可能产生平台，需保留学习率与后续改进空间的记录。
+
+下面的离线汇总拒绝混合不同训练配置，按训练种子计算标准误，并先在每个种子内验证分母与归一化。任一种子缺失或无效时保留缺失，不用另一个种子补齐。另输出仅含独立复核种子的报告。
+
+```bash
+source scripts/nest-env.sh
+python3 -B -m nest_motivation.analyze_training \
+  --runs outputs/<seed7-run> outputs/<seed17-run> outputs/<seed27-run> \
+  --script-validation outputs/<grid-validation>/grid_validation.json \
+  --output-dir outputs/nest_multiseed_summary
+python3 -B reports/nest-motivation/export_results.py \
+  outputs/nest_multiseed_summary/report-results.json \
+  --output-dir outputs/nest_multiseed_summary/report
+envs/nest/bin/python -B -m nest_motivation.plot_training \
+  --runs outputs/<original-run> outputs/<seed7-run> outputs/<seed17-run> outputs/<seed27-run> \
+  --output-dir outputs/nest_multiseed_summary/curves
+```
+
+曲线图同时导出 PNG／PDF：训练回报与冻结检查点评测点一张，动作熵与塑形系数一张。图中标明种子、预算和记录完整度，原运行缺少的历史检查点不补造。

@@ -194,6 +194,8 @@ class PartnerTrainer:
                     "completed_episodes": jnp.sum(done),
                     "sparse_reward_sum": jnp.sum(sparse),
                     "shaped_reward_sum": jnp.sum(shaped),
+                    "ego_shaped_reward_sum": jnp.sum(infos["shaped_reward"]["agent_0"]),
+                    "teammate_shaped_reward_sum": jnp.sum(infos["shaped_reward"]["agent_1"]),
                 }
                 next_ids = jnp.where(done, sample_script_ids(script_key, partner_id, n), ids)
                 next_runner = RunnerState(ts, next_state, next_obs["agent_0"].reshape(n, -1),
@@ -252,6 +254,7 @@ class PartnerTrainer:
             statistics = jax.tree.map(jnp.mean, losses)
             statistics.update(jax.tree.map(jnp.sum, rollout_statistics))
             statistics["shaping_weight"] = shaping
+            statistics["learning_rate"] = learning_rate(runner.train_state.step)
             statistics["environment_steps"] = (runner.update + 1) * batch_size
             return runner._replace(train_state=train_state, rng=key, update=runner.update + 1), statistics
 
