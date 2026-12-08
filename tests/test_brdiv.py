@@ -33,7 +33,7 @@ def _matrix_oracle(matrix, sp_weight, xp_weight):
     return sp_weight * diagonal + xp_weight * (row_gap + column_gap) / (2 * size * (size - 1))
 
 
-@pytest.mark.parametrize("size", [2, 3])
+@pytest.mark.parametrize("size", [2, 3, 8])
 def test_objective_and_replacement_advantages_match_explicit_matrix_oracle(monitored_gpu, size):
     import jax.numpy as jnp
     import numpy as np
@@ -41,14 +41,20 @@ def test_objective_and_replacement_advantages_match_explicit_matrix_oracle(monit
 
     # Unequal diagonals and asymmetric cross-play values detect transposition,
     # averaging, and sign errors that a symmetric all-ones matrix cannot catch.
-    matrix = np.array([[10.0, 2.0], [3.0, 8.0]]) if size == 2 else np.array(
-        [[7.0, -2.0, 4.0], [1.5, 11.0, 0.5], [3.0, 8.0, 6.0]])
+    if size == 2:
+        matrix = np.array([[10.0, 2.0], [3.0, 8.0]])
+    else:
+        matrix = np.fromfunction(lambda i, j: 3 * i - 2 * j + 0.25 * (i + 1) * (j + 2),
+                                 (size, size), dtype=float)
+        matrix[np.diag_indices(size)] += 7 + np.arange(size)
     sp_weight, xp_weight = 2.5, 2.5
     actual = float(brdiv_objective(jnp.asarray(matrix), sp_weight, xp_weight))
     expected = _matrix_oracle(matrix, sp_weight, xp_weight)
     assert actual == pytest.approx(expected, abs=1e-5)
     if size == 2:
         assert actual == pytest.approx(38.75)
+    gradient = np.asarray(monitored_gpu.grad(
+        lambda values: brdiv_objective(values, sp_weight, xp_weight))(jnp.asarray(matrix)))
 
     # Replacing one critic entry by an n-step return is the original BRDiv
     # advantage construction. Check every ordered pair, including both XPs.
@@ -61,6 +67,7 @@ def test_objective_and_replacement_advantages_match_explicit_matrix_oracle(monit
             coefficient = float(brdiv_cell_coefficient(
                 jnp.array([i, j], dtype=jnp.int32), size, sp_weight, xp_weight))
             assert coefficient * delta == pytest.approx(matrix_difference, abs=1e-7)
+            assert float(gradient[i, j]) * delta == pytest.approx(matrix_difference, abs=1e-7)
             assert coefficient > 0 if i == j else coefficient < 0
 
     # A population permutation cannot change the metric, and a constant matrix
@@ -96,7 +103,8 @@ def test_population_requires_actual_self_and_cross_play(monitored_gpu):
         BRDivConfig(population_size=1).validate()
 
 
-def test_checkpoint_restores_both_roles_critic_target_rng_and_next_update(monitored_gpu):
+@pytest.mark.parametrize("population_size", [2, 8])
+def test_checkpoint_restores_both_roles_critic_target_rng_and_next_update(monitored_gpu, population_size):
     import jax.numpy as jnp
     import numpy as np
     from flax import serialization
@@ -139,21 +147,44 @@ def test_checkpoint_restores_both_roles_critic_target_rng_and_next_update(monito
                     {"__all__": done},
                     {"shaped_reward": {"agent_0": jnp.float32(0), "agent_1": jnp.float32(0)}})
 
-    config = BRDivConfig(total_steps=64, population_size=2, num_envs=4,
+    config = BRDivConfig(total_steps=32 * population_size, population_size=population_size,
+                        num_envs=2 * population_size,
                         rollout_length=4, hidden_size=8, shaping_coefficient=0.0)
     trainer = BRDivTrainer(ToyEnv(), config)
     initial = trainer.initialize(jax.random.PRNGKey(55))
 
     # Neither actor may observe the other actor's population identity. Changing
     # that identity while fixing observations must leave its logits unchanged.
-    ids = jnp.zeros_like(initial.pair_ids)
-    base_logits = trainer.actor_logits(initial.actor_state.params, initial.observations, ids)
-    role1_changed = trainer.actor_logits(initial.actor_state.params, initial.observations,
-                                        ids.at[:, 1].set(1))
-    role0_changed = trainer.actor_logits(initial.actor_state.params, initial.observations,
-                                        ids.at[:, 0].set(1))
-    np.testing.assert_array_equal(np.asarray(base_logits[:, 0]), np.asarray(role1_changed[:, 0]))
-    np.testing.assert_array_equal(np.asarray(base_logits[:, 1]), np.asarray(role0_changed[:, 1]))
+    # Exercise every ordered pair, including the highest member ID in each role.
+    pairs = np.array([(i, j) for i in range(population_size)
+                      for j in range(population_size)], dtype=np.int32)
+    fixed_observations = jnp.repeat(initial.observations[:1], len(pairs), axis=0)
+    logits = np.asarray(trainer.actor_logits(initial.actor_state.params, fixed_observations,
+                                             jnp.asarray(pairs))).reshape(
+                                                 population_size, population_size, 2, Space.n)
+    np.testing.assert_array_equal(logits[:, :, 0], np.broadcast_to(logits[:, :1, 0],
+                                                                  logits[:, :, 0].shape))
+    np.testing.assert_array_equal(logits[:, :, 1], np.broadcast_to(logits[:1, :, 1],
+                                                                  logits[:, :, 1].shape))
+
+    # Known output biases independently identify every actor: actor-bank axis 0
+    # contains all role-0 members followed by all role-1 members. Zero hidden
+    # weights make the expected answer independent of the routing implementation.
+    tagged_params = jax.tree.map(jnp.zeros_like, initial.actor_state.params)
+    tags = np.arange(2 * population_size * Space.n, dtype=np.float32).reshape(
+        2, population_size, Space.n)
+    tagged_params["params"]["policy"]["bias"] = jnp.asarray(tags.reshape(-1, Space.n))
+    tagged_logits = np.asarray(trainer.actor_logits(tagged_params, fixed_observations,
+                                                    jnp.asarray(pairs)))
+    expected_logits = np.stack((tags[0, pairs[:, 0]], tags[1, pairs[:, 1]]), axis=1)
+    np.testing.assert_array_equal(tagged_logits, expected_logits)
+
+    # Guarantee every actor participates before the first reset, instead of
+    # depending on a tiny random batch to happen to cover all eight members.
+    members = jnp.arange(population_size, dtype=jnp.int32)
+    covered_pairs = jnp.concatenate((jnp.stack((members, members), axis=1),
+                                     jnp.stack((members, (members + 1) % population_size), axis=1)))
+    initial = initial._replace(pair_ids=covered_pairs)
 
     after_first, _ = trainer.update(initial)
     jax.block_until_ready(after_first)
@@ -179,6 +210,10 @@ def test_checkpoint_restores_both_roles_critic_target_rng_and_next_update(monito
         assert any(not np.array_equal(np.asarray(a), np.asarray(b))
                    for a, b in zip(jax.tree.leaves(getattr(initial, state_name).params),
                                    jax.tree.leaves(getattr(resumed, state_name).params)))
+    for actor_index in range(2 * population_size):
+        assert any(not np.array_equal(np.asarray(a)[actor_index], np.asarray(b)[actor_index])
+                   for a, b in zip(jax.tree.leaves(initial.actor_state.params),
+                                   jax.tree.leaves(resumed.actor_state.params))), actor_index
     assert any(not np.array_equal(np.asarray(a), np.asarray(b))
                for a, b in zip(jax.tree.leaves(initial.target_critic_params),
                                jax.tree.leaves(resumed.target_critic_params)))
