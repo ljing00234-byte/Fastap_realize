@@ -1,0 +1,8 @@
+# Python 3.12; isolated from the existing EPyMARL environment.
+jax[cuda12]==0.6.2
+flax==0.10.6
+optax==0.2.5
+numpy==2.2.6
+matplotlib==3.10.3
+pytest==8.4.0
+jaxmarl @ git+https://github.com/bold-lab-ai/JaxMARL.git@3f4f3d3fc5de08cf179b6dae7db68d40abe85b5f

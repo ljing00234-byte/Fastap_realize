@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NEST motivation study measured results",
+  "type": "object",
+  "required": ["schema_version"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "updated_at": {"type": "string"},
+    "source": {"type": "string"},
+    "experiment1": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/experiment1"}]},
+    "experiment2": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/experiment2"}]},
+    "experiment3": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/experiment3"}]}
+  },
+  "$defs": {
+    "value": {"type": ["number", "null"]},
+    "text": {"anyOf": [{"type": "null"}, {"type": "string"}, {"type": "object", "properties": {"zh": {"type": "string"}, "en": {"type": "string"}}}]},
+    "base": {
+      "type": "object",
+      "properties": {
+        "status": {"enum": ["planned", "validating", "training", "evaluating", "partial", "complete", "failed"]},
+        "seeds": {"type": "array", "uniqueItems": true, "items": {"type": ["integer", "string"]}},
+        "finding": {"$ref": "#/$defs/text"},
+        "metadata": {"type": "object"}
+      }
+    },
+    "matrix16x20": {"type": ["array", "null"], "minItems": 16, "maxItems": 16, "items": {"type": "array", "minItems": 20, "maxItems": 20, "items": {"$ref": "#/$defs/value"}}},
+    "matrix4x4": {"type": ["array", "null"], "minItems": 4, "maxItems": 4, "items": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"$ref": "#/$defs/value"}}},
+    "experiment1": {
+      "allOf": [{"$ref": "#/$defs/base"}],
+      "properties": {
+        "row_labels": {"type": "array", "minItems": 16, "maxItems": 16, "items": {"type": "string", "maxLength": 200}},
+        "column_labels": {"type": "array", "minItems": 20, "maxItems": 20, "items": {"type": "string", "maxLength": 200}},
+        "raw_returns": {"$ref": "#/$defs/matrix16x20"},
+        "normalized_returns": {"$ref": "#/$defs/matrix16x20"},
+        "standard_errors": {"$ref": "#/$defs/matrix16x20"}
+      }
+    },
+    "group": {
+      "type": ["object", "null"],
+      "required": ["mean"],
+      "properties": {"mean": {"$ref": "#/$defs/value"}, "ci95": {"type": ["array", "null"], "minItems": 2, "maxItems": 2, "items": {"type": "number"}}}
+    },
+    "metric": {
+      "type": ["object", "null"],
+      "properties": {"unit": {"$ref": "#/$defs/text"}, "same_strategy": {"$ref": "#/$defs/group"}, "different_strategy": {"$ref": "#/$defs/group"}}
+    },
+    "experiment2": {
+      "allOf": [{"$ref": "#/$defs/base"}],
+      "properties": {"metrics": {"type": "object", "properties": {"trajectory_distance": {"$ref": "#/$defs/metric"}, "response_loss": {"$ref": "#/$defs/metric"}}}}
+    },
+    "condition": {
+      "type": "object", "required": ["id"],
+      "properties": {
+        "id": {"enum": ["trajectory", "strategy", "union", "nested"]},
+        "raw_returns": {"$ref": "#/$defs/matrix4x4"},
+        "normalized_returns": {"$ref": "#/$defs/matrix4x4"},
+        "coverage": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "robustness": {"$ref": "#/$defs/value"}
+      }
+    },
+    "experiment3": {"allOf": [{"$ref": "#/$defs/base"}], "properties": {"conditions": {"type": "array", "items": {"$ref": "#/$defs/condition"}}}}
+  }
+}

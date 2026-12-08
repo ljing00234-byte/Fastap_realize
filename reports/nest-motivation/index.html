@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="NEST 动机验证实验：两类队友差异、三个受控实验与可更新的实测结果。">
+  <title>NEST · 动机验证实验</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="results.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main" data-en="Skip to content">跳转到正文</a>
+<header class="mast">
+  <a class="brand" href="#overview" aria-label="NEST"><span class="brand-mark" aria-hidden="true">N</span>NEST<span class="brand-sub" data-en="Research notes">研究记录</span></a>
+  <nav aria-label="页面导航" data-aria-en="Page navigation">
+    <a href="#experiment-1" data-en="Cross-play">交叉配对</a>
+    <a href="#experiment-2" data-en="Metrics">度量对比</a>
+    <a href="#experiment-3" data-en="Populations">受控队友库</a>
+    <a href="#protocol" data-en="Protocol">实验口径</a>
+  </nav>
+  <div class="language" role="group" aria-label="语言 / Language">
+    <button id="lang-zh" type="button" lang="zh-CN" aria-pressed="true">中文</button>
+    <button id="lang-en" type="button" lang="en" aria-pressed="false">English</button>
+  </div>
+</header>
+<main id="main">
+  <section class="hero" id="overview" aria-labelledby="page-title">
+    <div class="hero-copy">
+      <p class="eyebrow" data-en="MOTIVATION STUDY · OVERCOOKED COUNTER CIRCUIT">动机验证 · OVERCOOKED COUNTER CIRCUIT</p>
+      <h1 id="page-title" data-en="Different teammates. Different kinds of adaptation.">不同的队友，<br>不同的适应方式。</h1>
+      <p class="lead" data-en="Do differences in strategy require a different response, while differences in execution require robustness within that response? Three controlled experiments test the motivation for NEST.">策略不同，是否需要换一种应对？做法不同，是否需要在同一种应对下保持稳健？三个受控实验检验 NEST 的分层动机。</p>
+      <p class="hypothesis-note"><span class="pill" data-en="Hypotheses to test">待检验假设</span><span data-en="The figures below show measured results only. Empty cells are not zero returns.">下方图表仅展示实测结果。空白格不代表零回报。</span></p>
+    </div>
+    <aside class="idea-panel" aria-label="两层结构的研究假设" data-aria-en="Hypothesized two-level structure">
+      <p class="mini-label" data-en="THE IDEA">核心想法</p>
+      <div class="layer upper"><span class="layer-label" data-en="Upper level">上层</span><strong data-en="Cover distinct response requirements">覆盖需要不同应对的策略</strong><span class="layer-symbols" aria-hidden="true">S1&nbsp;&nbsp; S2&nbsp;&nbsp; S3&nbsp;&nbsp; S4</span></div>
+      <div class="layer lower"><span class="layer-label" data-en="Within each strategy">每个策略内部</span><strong data-en="Cover different ways of executing it">覆盖不同的执行做法</strong><span class="variant-marks" aria-hidden="true"><i>V1</i><i>V2</i><i>V3</i><i>V4</i></span></div>
+      <p data-en="Use partner performance to test the boundary; then test execution coverage within each candidate strategy.">用伙伴配合表现检验分界，再检验各策略内部的做法覆盖。</p>
+    </aside>
+  </section>
+
+  <section class="run-strip" aria-label="实验概览" data-aria-en="Study overview">
+    <div><span data-en="Scripted teammates">脚本队友</span><strong>4 × 4</strong><small data-en="Candidate strategies × variants">候选策略 × 做法</small></div>
+    <div><span data-en="Experiment 1 partners">实验一伙伴</span><strong>16 + 4</strong><small data-en="Specialists + shared partners">专门伙伴 + 共享伙伴</small></div>
+    <div><span data-en="First planned run">首轮计划</span><strong data-en="1 seed">1 个种子</strong><small data-en="Pilot; extend after validation">预实验通过后补独立种子</small></div>
+    <div><span data-en="Shared GPU budget">共享显存预算</span><strong>10.57 <em>GiB</em></strong><small data-en="Physical GPU 2 · recorded cap">物理 GPU 2 · 已记录上限</small></div>
+  </section>
+
+  <section class="setup" aria-labelledby="setup-title">
+    <div class="section-kicker" data-en="CONTROLLED SETUP">受控设置</div>
+    <div class="section-heading"><h2 id="setup-title" data-en="One grid, two kinds of variation">一张网格，两种变化</h2><p data-en="Four candidate roles; four predefined combinations of handoff position, timing, and yielding.">四种候选分工；交接位置、节奏与让路方式构成四种预定组合。</p></div>
+    <div class="setup-columns">
+      <div class="role-list">
+        <div><b>S1</b><span><strong data-en="Counter supplier">隔台供应</strong><small data-en="Fetch onions and pass them across the counter.">取洋葱并放到交接台面。</small></span></div>
+        <div><b>S2</b><span><strong data-en="Cook and serve">烹饪出餐</strong><small data-en="Collect passed onions, cook, plate, and serve.">取台面洋葱、下锅、装盘并出餐。</small></span></div>
+        <div><b>S3</b><span><strong data-en="Full workflow">全流程</strong><small data-en="Complete the workflow from ingredients to service.">独立完成取料到出餐的流程。</small></span></div>
+        <div><b>S4</b><span><strong data-en="Dedicated server">专职出餐</strong><small data-en="Plate cooked soup and deliver it.">装汤并送餐。</small></span></div>
+      </div>
+      <div class="grid-explainer"><div id="training-grid"></div><p class="small" data-en="Ego training uses S1–S3 × V1–V3. S4 and V4 are held out from ego training. Diagnostic specialists may see every cell.">ego 仅用 S1–S3 × V1–V3 训练；S4 和 V4 对 ego 留出。诊断专门伙伴可接触全部格子。</p><p class="small" data-en="Variants are role-specific: S4 does not handle onions, so its variation concerns timing and yielding. S3 can complete parts of the task independently; distinct response classes remain a hypothesis.">做法组合须适用于角色：S4 不处理洋葱，主要改变节奏与让路；S3 可独立完成部分任务，不同应对类别仍需实测。</p></div>
+    </div>
+  </section>
+
+  <section class="experiment" id="experiment-1" aria-labelledby="exp1-title">
+    <div class="section-kicker" data-en="CHALLENGE 1 · DIFFERENT TYPES OF DIFFERENCE">CHALLENGE 1 · 两类差异的性质</div>
+    <div class="section-heading"><h2 id="exp1-title" data-en="When does the partner need a different response?">什么时候需要换一种应对？</h2><span class="status-badge" id="exp1-status"></span></div>
+    <p class="section-intro" data-en="Train one specialist per scripted teammate and one shared partner per candidate strategy. Evaluate every partner against every teammate, retaining raw task returns.">为每个脚本训练一个专门伙伴，为每种候选策略训练一个共享伙伴。冻结后交叉配对，保留原始任务回报。</p>
+    <div class="method-line"><span data-en="16 specialists: one teammate each">16 个专门伙伴：各见一个队友</span><span data-en="4 shared partners: V1–V3 within a strategy">4 个共享伙伴：各见本策略 V1–V3</span><span data-en="400 steps / episode · 100 episodes / pair">400 步／回合 · 每对 100 回合</span></div>
+    <figure class="figure-card">
+      <div class="figure-toolbar"><h3 data-en="Figure 1 · Cross-play returns">图 1 · 交叉配对回报</h3><div class="segmented" role="group" aria-label="回报显示方式" data-aria-en="Return display"><button id="mode-raw" type="button" aria-pressed="true" data-en="Raw return">原始回报</button><button id="mode-normalized" type="button" aria-pressed="false" data-en="Normalized">归一化</button></div></div>
+      <div class="plot-meta"><p id="exp1-meta"></p><span id="exp1-count"></span></div>
+      <div class="matrix-scroll" id="crossplay" tabindex="0" aria-label="16 行、20 列交叉配对矩阵" data-aria-en="Cross-play matrix with 16 rows and 20 columns"></div>
+      <div class="plot-bottom"><div class="color-legend"><span id="color-low">0</span><i aria-hidden="true"></i><span id="color-high">1</span><span class="missing-key" data-en="Not measured / invalid">未测／无效</span></div><span class="small" data-en="Dashed cells: shared partners evaluated on unseen V4.">虚线格：共享伙伴面对未见 V4。</span></div>
+      <p id="cell-detail" class="cell-detail" aria-live="polite" data-en="Select a cell or use the arrow keys to inspect its value.">选择格子或使用方向键查看对应回报。</p>
+      <figcaption data-en="Rows are scripted teammates; columns are 16 specialists followed by 4 shared partners. Missing values remain blank. A normalized value may exceed 1; the value is preserved even if the color saturates.">行是脚本队友；列为 16 个专门伙伴与 4 个共享伙伴。缺失值留空。归一化值可以超过 1，即使色阶饱和，也保留真实数值。</figcaption>
+    </figure>
+    <div class="interpretation"><div><h3 data-en="What to inspect">观察什么</h3><p data-en="Compare transfer across candidate strategies, transfer within a strategy, and the shared partner’s performance on unseen V4. These are three separate observations.">分别检查跨策略迁移、同策略内迁移，以及共享伙伴在未见 V4 上的表现。</p></div><div><h3 data-en="Measured finding">实测结论</h3><p id="exp1-finding"></p></div></div>
+  </section>
+
+  <section class="experiment" id="experiment-2" aria-labelledby="exp2-title">
+    <div class="section-kicker" data-en="CHALLENGE 2 · THE BOUNDARY BETWEEN LEVELS">CHALLENGE 2 · 两层的分界</div>
+    <div class="section-heading"><h2 id="exp2-title" data-en="Can trajectory distance tell the two apart?">轨迹距离能分清两类差异吗？</h2><span class="status-badge" id="exp2-status"></span></div>
+    <p class="section-intro" data-en="Compare 24 same-strategy / different-variant pairs with 24 different-strategy / same-variant pairs. Reuse frozen partners from Experiment 1; measure both trajectory distance and response loss.">比较 24 对“同策略、不同做法”和 24 对“不同策略、相同做法”。复用实验一的冻结伙伴，计算轨迹距离与应对损失。</p>
+    <figure class="figure-card"><div class="figure-toolbar"><h3 data-en="Figure 2 · Metric comparison">图 2 · 度量对比</h3><span class="small" data-en="Separate scales; no fabricated bars">各自标明尺度，不绘制假数据</span></div><div id="metric-comparison" class="metric-panels"></div><figcaption data-en="Trajectory features and the fixed reference partner must be recorded. This proxy is not an implementation of TrajeDi or MEP. Similar group means alone do not establish that a metric cannot discriminate pairs.">记录轨迹特征与固定参照伙伴。该代理度量不等于 TrajeDi 或 MEP 的官方目标；仅凭组均值接近，不能断言该度量无法区分伙伴对。</figcaption></figure>
+    <div class="interpretation"><div><h3 data-en="Hypothesis">待检验预期</h3><p data-en="Response loss may separate the pair groups more clearly than the chosen trajectory distance. A contrary result should change the claim.">应对损失可能比所选轨迹距离更清楚地区分两组；若结果相反，就调整论断。</p></div><div><h3 data-en="Measured finding">实测结论</h3><p id="exp2-finding"></p></div></div>
+  </section>
+
+  <section class="experiment" id="experiment-3" aria-labelledby="exp3-title">
+    <div class="section-kicker" data-en="CHALLENGE 3 · COVERAGE WITHIN EACH STRATEGY">CHALLENGE 3 · 各策略内部的覆盖</div>
+    <div class="section-heading"><h2 id="exp3-title" data-en="Does coverage transfer across strategies?">做法上的覆盖能跨策略迁移吗？</h2><span class="status-badge" id="exp3-status"></span></div>
+    <p class="section-intro" data-en="Train the same recurrent ego learner on four controlled populations with equal interaction budgets. Evaluate against all 16 teammates, including the held-out row and column.">四种受控队友库使用同一个循环 ego 学习器、相同环境步数。对全部 16 个队友评测，包括留出的行与列。</p>
+    <figure class="figure-card"><div class="figure-toolbar"><h3 data-en="Figure 3 · Ego performance on the teammate grid">图 3 · ego 在队友网格上的表现</h3><span class="small" data-en="Dashed outline = held out from ego training">虚线框 = ego 训练留出</span></div><div id="population-results" class="population-grid"></div><figcaption data-en="The four populations contain 3, 3, 5, and 9 distinct teammates. Equal training steps do not remove this population-size confound; matched-size controls are needed before attributing the effect solely to structure.">四种库分别含 3、3、5、9 个独立队友。相同步数不能消除库规模的混杂；归因于结构之前，需要补充规模匹配对照。</figcaption></figure>
+    <div class="interpretation"><div><h3 data-en="What this can support">可支持的范围</h3><p data-en="Test whether execution coverage in each candidate strategy helps. These hand-built populations do not establish how real baseline methods behave or prove that nesting is uniquely necessary.">检验各候选策略分别覆盖做法是否有帮助；手工队友库不能代替真实基线，也不能单独证明嵌套结构唯一必要。</p></div><div><h3 data-en="Measured finding">实测结论</h3><p id="exp3-finding"></p></div></div>
+  </section>
+
+  <section class="protocol" id="protocol" aria-labelledby="protocol-title">
+    <div class="section-kicker" data-en="PROTOCOL & PROVENANCE">实验口径与结果来源</div>
+    <div class="section-heading"><h2 id="protocol-title" data-en="Keep evidence separate from expectations">把实验事实与预期分开</h2></div>
+    <div class="protocol-grid"><div><h3 data-en="Training and test boundaries">训练与测试边界</h3><p data-en="Diagnostic specialists see their own cell, including S4 and V4. Shared partners see V1–V3 only. Experiment 3 egos see only S1–S3 × V1–V3; diagnostic weights and trajectories never become ego training data.">诊断专门伙伴接触各自格子，包括 S4 和 V4；共享伙伴仅见 V1–V3。实验三 ego 仅见 S1–S3 × V1–V3，不使用诊断伙伴权重或轨迹训练。</p></div><div><h3 data-en="No false precision">不制造确定性</h3><p data-en="One seed is a pilot. Zero or invalid normalization denominators produce missing values, not zeros. An unfinished specialist is not a proven best response. Conclusions are entered only after inspecting the measurements.">单种子属于预实验。归一化分母为零或无效时留空；未收敛的专门伙伴不能当作已验证最佳响应。结论由实测检查后填写。</p></div><div><h3 data-en="Compute policy">计算资源规范</h3><p data-en="Use physical GPU 2 with UUID binding and the recorded shared budget of 10,824 MiB. Check free memory before every launch and monitor total project usage. Data, caches, and outputs stay inside this project.">绑定物理 GPU 2 的 UUID，沿用 10,824 MiB 项目共享预算。每次启动前检查显存，运行中监测项目总占用。数据、缓存和输出保存在项目内。</p></div></div>
+    <div class="data-panel"><div><h3 data-en="Update measured results">填充实测结果</h3><p id="data-provenance"></p><p class="small" data-en="Import an exported JSON file to preview results locally, or update results.js for a persistent report. The Chinese and English views share the same measurements.">导入导出的 JSON 可在本地预览结果，或更新 results.js 形成持久汇报。中文与英文使用同一份测量数据。</p></div><div class="data-actions"><button class="button primary" id="choose-results" type="button" data-en="Import results JSON">导入结果 JSON</button><input id="import-results" type="file" accept=".json,application/json" hidden><button id="reset-results" type="button" data-en="Restore bundled data">恢复随页数据</button><a class="button" href="README.md" data-en="Data format">数据格式说明</a></div><p id="import-status" class="import-status" role="status" aria-live="polite"></p></div>
+  </section>
+  <footer><span data-en="NEST motivation study · Counter Circuit · Local research report">NEST 动机验证 · Counter Circuit · 本地研究汇报</span><a href="../../docs/nest-motivation-plan.md" data-en="Read the experiment plan">查看实验方案</a></footer>
+</main>
+<noscript><p class="noscript">请启用 JavaScript 查看交互图表和中英文切换。Enable JavaScript for charts and language switching. No results are inferred from this placeholder.</p></noscript>
+</body>
+</html>

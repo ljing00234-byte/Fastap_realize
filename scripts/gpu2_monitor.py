@@ -109,13 +109,14 @@ def pending_allocations(processes):
     pool_ego_script = str(ROOT / "scripts/train_lbf_pool_ego.py").encode()
     shared_pool_ego_script = str(ROOT / "scripts/train_pool_ego.py").encode()
     lbf_switch_script = str(ROOT / "scripts/evaluate_lbf_ego_switch.py").encode()
+    nest_script = str(ROOT / "scripts/run_nest_experiment1.py").encode()
     for pid, used in processes.items():
         try:
             args = (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\0")
         except FileNotFoundError:
             continue
         if any(script in args for script in (baseline_script, fastap_script, cooperation_script, pool_ego_script,
-                                             shared_pool_ego_script, lbf_switch_script)):
+                                             shared_pool_ego_script, lbf_switch_script, nest_script)):
             flag = b"--expected-peak-mib"
             peak = int(args[args.index(flag) + 1]) if flag in args else BASELINE_PEAK
         elif smoke_script in args or pp_switch_script in args or cn_switch_script in args:
@@ -147,10 +148,10 @@ def stop(child):
         child.wait()
 
 
-def launch(run_dir, lock, worker_args, expected_peak):
-    python = ROOT / "envs/epymarl/bin/python"
+def launch(run_dir, lock, worker_args, expected_peak, *, python=None):
+    python = Path(python) if python is not None else ROOT / "envs/epymarl/bin/python"
     if not python.is_file() or os.environ.get("FASTAP_ROOT") != str(ROOT):
-        raise RuntimeError("Set up envs/epymarl and source scripts/epymarl-env.sh first")
+        raise RuntimeError("Set up the project Python environment and source its environment script first")
     if run_dir.exists() and any(run_dir.iterdir()):
         raise RuntimeError(f"Run directory must be empty: {run_dir}")
     state = snapshot()
@@ -182,7 +183,10 @@ def launch(run_dir, lock, worker_args, expected_peak):
     cmd = [str(python), *worker_args]
     child = subprocess.Popen(cmd, cwd=ROOT, start_new_session=True,
                              env={**os.environ, "CUDA_VISIBLE_DEVICES": state["uuid"],
-                                  "FASTAP_MONITORED_GPU_UUID": state["uuid"]})
+                                  "FASTAP_MONITORED_GPU_UUID": state["uuid"],
+                                  "FASTAP_MONITORED_PROJECT_BUDGET_MIB": str(cap),
+                                  "FASTAP_EXPECTED_PEAK_MIB": str(expected_peak),
+                                  "FASTAP_GPU_TOTAL_MIB": str(state["total_mib"])})
     report["pid"] = child.pid
     try:
         while child.poll() is None:
@@ -210,7 +214,7 @@ def launch(run_dir, lock, worker_args, expected_peak):
         raise SystemExit(child.returncode)
 
 
-def run_monitored(run_dir, worker_args, expected_peak):
+def run_monitored(run_dir, worker_args, expected_peak, *, python=None):
     run_dir = Path(run_dir).resolve()
     if OUTPUTS not in run_dir.parents:
         raise ValueError("run_dir must be inside project outputs/")
@@ -222,7 +226,10 @@ def run_monitored(run_dir, worker_args, expected_peak):
         # launch can then count any of this run's expected peak still pending.
         fcntl.flock(lock, fcntl.LOCK_EX)
         signal.signal(signal.SIGTERM, interrupt)
-        launch(run_dir, lock, worker_args, expected_peak)
+        if python is None:
+            launch(run_dir, lock, worker_args, expected_peak)
+        else:
+            launch(run_dir, lock, worker_args, expected_peak, python=python)
 
 
 def interrupt(signum, frame):
