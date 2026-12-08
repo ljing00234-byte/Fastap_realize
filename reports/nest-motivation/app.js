@@ -187,11 +187,20 @@
     text(byId("exp1-count"), `${values.length} / 320 ${t("格已填充", "cells populated")}`);
     const seeds = exp.seeds || [];
     let meta = seeds.length ? `${t("训练种子", "Training seeds")}: ${seeds.join(", ")}${seeds.length === 1 ? t(" · 单种子预实验", " · Single-seed pilot") : ""}` : t("首轮计划：1 个种子；尚未导入测量值。", "First planned run: one seed. No measurements imported.");
-    if (exp.metadata && exp.metadata.eval_episodes !== undefined) meta += ` · ${exp.metadata.eval_episodes} ${t("回合／配对", "episodes / pair")}`;
+    const metadata = exp.metadata || {};
+    if (metadata.eval_episodes !== undefined) meta += ` · ${metadata.eval_episodes} ${t("回合／配对", "episodes / pair")}`;
+    if (Number.isFinite(metadata.requested_steps_per_partner)) meta += ` · ${t("每伙伴计划训练", "Requested training per partner")}: ${format(metadata.requested_steps_per_partner, 0)} ${t("步", "steps")}`;
     text(byId("exp1-meta"), meta);
+    const cautions = [];
+    if (metadata.smoke === true) cautions.push(t("流程测试：这些数值只用于检查训练与评测是否跑通，不能作为动机验证结果。", "Smoke test: these values check the training and evaluation pipeline only; they are not evidence for the motivation claims."));
+    if (metadata.convergence_validated === false) cautions.push(t("尚未验证收敛：矩阵完整不代表伙伴已收敛或达到最佳响应。", "Convergence has not been validated: a complete matrix does not establish converged partners or best responses."));
+    byId("exp1-caution").hidden = cautions.length === 0;
+    text(byId("exp1-caution"), cautions.join(" "));
     if (!values.length) text(byId("cell-detail"), t("等待实测矩阵；灰紫色斜线表示缺失，并非零回报。", "Awaiting a measured matrix. Hatched cells indicate missing values, not zero returns."));
     else text(byId("cell-detail"), t("选择格子或使用方向键查看对应回报。", "Select a cell or use the arrow keys to inspect its value."));
-    updateStatus("exp1-status", exp); finding("exp1-finding", exp);
+    updateStatus("exp1-status", exp);
+    if (metadata.smoke === true) { text(byId("exp1-status"), t("流程测试数据", "Smoke-test data")); byId("exp1-status").dataset.status = "validating"; }
+    finding("exp1-finding", exp);
   }
   function svgElement(tag, attributes, content) {
     const node = document.createElementNS("http://www.w3.org/2000/svg", tag);

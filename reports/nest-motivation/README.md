@@ -23,7 +23,14 @@ python3 -B reports/nest-motivation/export_results.py \
   --output-dir outputs/<run>/report
 ```
 
-打开 `outputs/<run>/report/index.html` 即可看到填充后的中英双语汇报。导出工具只接受项目 `outputs/` 内的目标目录，避免把实验数据写入需要提交的模板。以后数据更新时重跑相同命令即可。
+打开 `outputs/<run>/report/index.html` 即可看到填充后的中英双语汇报。每次还会生成 **`standalone.html` 单文件版本**：CSS、JavaScript 和结果均安全内嵌，可只复制这一份文件到 Mac 桌面后双击打开，图表、语言切换和 JSON 导入都不需要额外文件或网络。可选的“查看实验方案”链接指向同目录 `experiment-plan.md`；不复制方案文件不会影响页面主要功能。
+
+导出工具只接受项目 `outputs/` 内的目标目录，避免把实验数据写入需要提交的模板。以后数据更新时重跑相同命令即可。导出不含任何测量值的单文件骨架：
+
+```bash
+python3 -B reports/nest-motivation/export_results.py --empty \
+  --output-dir outputs/nest_report_scaffold_20261208
+```
 
 页面中的“导入结果 JSON”只改变当前浏览器页面，不写入磁盘；刷新后会恢复随页 `results.js`。输入文件上限为 10 MiB，适合汇总数据，不用于上传逐回合轨迹。“恢复随页数据”可撤销本次导入。数据无需上传到任何服务器。
 
@@ -46,6 +53,9 @@ python3 -B reports/nest-motivation/export_results.py \
     "metadata": {
       "run_dir": "outputs/<run>",
       "training_steps": null,
+      "requested_steps_per_partner": 10000000,
+      "convergence_validated": false,
+      "smoke": false,
       "eval_episodes": 100,
       "normalization_note": "Divide each row by its measured specialist return; an invalid denominator yields null."
     }
@@ -64,6 +74,7 @@ python3 -B reports/nest-motivation/export_results.py \
 - `seeds` 记录独立训练种子。只有一个种子时自动显示“单种子预实验”。`standard_errors` 是原始回报标准误，必须明确是跨评测回合还是跨训练种子；页面只展示提供的数值，不自动制造跨种子统计。
 - `finding` 可以为 `null` 或 `{"zh":"经审核的中文结论","en":"Reviewed finding in English"}`。页面不会根据矩阵颜色自动判断支持 NEST。
 - `metadata` 保存任意可 JSON 序列化的运行信息。建议包括代码版本、环境版本、动作选择规则、评测开局、脚本清单路径、检查点、真实训练步数与归一化有效性说明。
+- `metadata.requested_steps_per_partner` 显示每个伙伴计划的训练步数，不冒充实际完成步数；`convergence_validated: false` 明确显示“尚未验证收敛”，矩阵完整与训练收敛是两件事；`smoke: true` 将状态和提示明确标为“流程测试”，不作为科学结论。
 
 ## 实验二与三的扩展接口
 

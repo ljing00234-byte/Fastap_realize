@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+import re
 import shutil
 
 
@@ -113,15 +114,44 @@ def reject_constant(value):
     raise ValueError(f"Non-finite JSON constant is not allowed: {value}")
 
 
+def inline_data_script(data):
+    """Serialize as inert JSON text inside JavaScript, safe in an HTML script."""
+    payload = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)
+    # Escape HTML-significant characters in the outer JavaScript string too:
+    # HTML parses </script> before JavaScript parses string literal boundaries.
+    encoded = json.dumps(payload, ensure_ascii=True)
+    encoded = encoded.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return "// Exported data; null means no measurements.\nwindow.NEST_RESULTS = JSON.parse(" + encoded + ");\n"
+
+
+def standalone_html(page, data):
+    """Keep styles, behavior, and measurements in one portable local file."""
+    css = (TEMPLATE / "styles.css").read_text(encoding="utf-8")
+    app = (TEMPLATE / "app.js").read_text(encoding="utf-8")
+    # These are authored source assets, not imported results. Fail visibly if a
+    # future edit introduces an HTML closing tag that needs explicit handling.
+    if re.search(r"</style", css, re.IGNORECASE) or re.search(r"</script", app, re.IGNORECASE):
+        raise ValueError("Static source contains an unsafe inline closing tag")
+    page = page.replace('<link rel="stylesheet" href="styles.css">', "<style>\n" + css + "\n</style>")
+    page = page.replace('<script src="results.js" defer></script>', "<script>\n" + inline_data_script(data) + "</script>")
+    page = page.replace('<script src="app.js" defer></script>', "")
+    # Inline scripts do not honor defer. Run the UI only after its DOM exists.
+    page = page.replace("</body>", "<script>\n" + app + "\n</script>\n</body>")
+    page = page.replace('href="README.md"', 'href="#protocol"')
+    return page
+
+
 def export_report(source, destination):
-    source = Path(source).resolve()
     destination = Path(destination).resolve()
     outputs = (ROOT / "outputs").resolve()
     if outputs not in destination.parents:
         raise ValueError("Report destination must be a subdirectory of this project's outputs/")
-    if source.stat().st_size > 10 * 1024 * 1024:
-        raise ValueError("Import summary data only: input exceeds 10 MiB")
-    data = validate(json.loads(source.read_text(encoding="utf-8"), parse_constant=reject_constant))
+    data = None
+    if source is not None:
+        source = Path(source).resolve()
+        if source.stat().st_size > 10 * 1024 * 1024:
+            raise ValueError("Import summary data only: input exceeds 10 MiB")
+        data = validate(json.loads(source.read_text(encoding="utf-8"), parse_constant=reject_constant))
     payload = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)
     destination.mkdir(parents=True, exist_ok=True)
     for name in ("styles.css", "app.js", "README.md", "results.schema.json"):
@@ -130,27 +160,32 @@ def export_report(source, destination):
     page = (TEMPLATE / "index.html").read_text(encoding="utf-8")
     page = page.replace('href="../../docs/nest-motivation-plan.md"', 'href="experiment-plan.md"')
     (destination / "index.html").write_text(page, encoding="utf-8")
-    # JSON.parse preserves JSON semantics (including unusual key names) without
-    # interpolating imported content into HTML or an executable object literal.
-    encoded = json.dumps(payload, ensure_ascii=True)
-    script = "// Exported measured results. Do not infer missing values.\nwindow.NEST_RESULTS = JSON.parse(" + encoded + ");\n"
+    script = inline_data_script(data)
     temp = destination / "results.js.tmp"
     temp.write_text(script, encoding="utf-8")
     temp.replace(destination / "results.js")
+    standalone = destination / "standalone.html"
+    temp_page = standalone.with_suffix(".html.tmp")
+    temp_page.write_text(standalone_html(page, data), encoding="utf-8")
+    temp_page.replace(standalone)
     (destination / "report-results.json").write_text(payload + "\n", encoding="utf-8")
     return destination / "index.html"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="measured report-results.json")
+    parser.add_argument("source", nargs="?", type=Path, help="measured report-results.json")
+    parser.add_argument("--empty", action="store_true", help="export a scaffold with no measurements")
     parser.add_argument("--output-dir", type=Path, required=True, help="report directory inside project outputs/")
     args = parser.parse_args()
+    if args.empty == (args.source is not None):
+        parser.error("Provide either source JSON or --empty, but not both")
     try:
         path = export_report(args.source, args.output_dir)
     except (ValueError, OSError) as error:
         parser.exit(2, f"Cannot export report: {error}\n")
     print(path)
+    print(path.parent / "standalone.html")
 
 
 if __name__ == "__main__":

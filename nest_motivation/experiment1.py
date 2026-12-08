@@ -278,7 +278,8 @@ def run_experiment(run_dir, config: ExperimentConfig):
                     "time": utc_now(), "validation": validation_returns,
                     "checkpoint_selection": "final checkpoint; validation is descriptive only"})
                 next_checkpoint = (steps // config.checkpoint_interval_steps + 1) * config.checkpoint_interval_steps
-                previous_log_time = time.monotonic()
+                # Keep elapsed time and accumulated steps on the same window.
+                # Checkpoint/validation overhead belongs to wall-clock throughput.
 
         actual_steps = int(jax.device_get(runner.update)) * config.ppo.steps_per_update
         atomic_json(run_dir / "status.json", {"status": "evaluating", "partner": label,
