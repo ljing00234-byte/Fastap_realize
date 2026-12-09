@@ -231,3 +231,77 @@ time.sleep(60)
         self.assertEqual(final["status"], "complete")
         self.assertEqual(start.call_args.args[0], monitor.guarded_worker_command(sys.executable, ["worker.py"]))
         self.assertTrue(start.call_args.kwargs["start_new_session"])
+
+    def budget_fixture(self):
+        ledger = self.directory / "gpu2_budget.json"
+        monitor.write_json(ledger, {"uuid": "GPU-test", "budget_mib": 10824,
+                                    "unrelated_field": {"keep": "this"}})
+        state = {"time": "2026-12-09T00:00:00Z", "uuid": "GPU-test", "free_mib": 4000}
+        return ledger, state
+
+    def test_runtime_cap_reduces_without_expansion_or_metadata_loss(self):
+        ledger, state = self.budget_fixture()
+        with patch.object(monitor, "OUTPUTS", self.directory):
+            self.assertEqual(monitor.reconcile_running_budget(state, 2000, 10824), 3000)
+            # An old local cap and newly freed GPU memory cannot undo a decrease.
+            self.assertEqual(monitor.reconcile_running_budget({**state, "free_mib": 50000}, 2000, 10824), 3000)
+        saved = json.loads(ledger.read_text())
+        self.assertEqual(saved["budget_mib"], 3000)
+        self.assertEqual(saved["unrelated_field"], {"keep": "this"})
+        self.assertEqual(saved["last_runtime_reduction_check"], state["time"])
+
+    def test_shared_reduction_waits_until_existing_usage_fits(self):
+        ledger, state = self.budget_fixture()
+        with patch.object(monitor, "OUTPUTS", self.directory):
+            cap = monitor.reconcile_running_budget({**state, "free_mib": 1000}, 3000, 10824)
+            self.assertEqual(cap, 2000)
+            self.assertEqual(json.loads(ledger.read_text())["budget_mib"], 10824)
+            # Even after our small worker exits, don't stop larger existing tasks.
+            self.assertEqual(monitor.reconcile_running_budget({**state, "free_mib": 1500}, 2500, cap), 2000)
+            self.assertEqual(json.loads(ledger.read_text())["budget_mib"], 10824)
+            # A later safe snapshot can finally publish the conservative cap.
+            self.assertEqual(monitor.reconcile_running_budget({**state, "free_mib": 2200}, 1800, cap), 2000)
+            self.assertEqual(json.loads(ledger.read_text())["budget_mib"], 2000)
+
+    def test_competing_monitors_cannot_raise_the_shared_cap(self):
+        from concurrent.futures import ThreadPoolExecutor
+        ledger, state = self.budget_fixture()
+        def reconcile(index):
+            return monitor.reconcile_running_budget(
+                {**state, "free_mib": 4000 if index % 2 else 8000}, 2000, 10824)
+        with patch.object(monitor, "OUTPUTS", self.directory), ThreadPoolExecutor(max_workers=4) as executor:
+            values = list(executor.map(reconcile, range(80)))
+        self.assertTrue(all(value in (3000, 5000) for value in values))
+        saved = json.loads(ledger.read_text())
+        self.assertEqual(saved["budget_mib"], 3000)
+        self.assertEqual(saved["unrelated_field"], {"keep": "this"})
+
+    def test_pressure_stops_own_worker_before_lowering_other_monitors_budget(self):
+        ledger, state = self.budget_fixture()
+        state.update(total_mib=97887, compute_processes={})
+        initial = {**state, "free_mib": 50000}
+        pressured = {**state, "free_mib": 2000}
+        after_stop = {**state, "free_mib": 3500}
+        child = Mock(pid=41, returncode=-signal.SIGTERM)
+        child.poll.return_value = None
+        observed_at_stop = []
+        def stop_own(received):
+            self.assertIs(received, child)
+            observed_at_stop.append(json.loads(ledger.read_text())["budget_mib"])
+        with patch.dict(os.environ, {"FASTAP_ROOT": str(monitor.ROOT)}), \
+             patch.object(monitor, "OUTPUTS", self.directory), \
+             patch.object(monitor, "snapshot", side_effect=[initial, pressured, after_stop]), \
+             patch.object(monitor, "project_processes", side_effect=[{99: 2500}, {99: 2500, 41: 1500}, {99: 2500}]), \
+             patch.object(monitor, "pending_allocations", return_value=0), \
+             patch.object(monitor.subprocess, "Popen", return_value=child), \
+             patch.object(monitor, "stop", side_effect=stop_own):
+            with self.assertRaisesRegex(RuntimeError, "GPU limit reached"):
+                monitor.launch(self.directory / "run", Mock(closed=False), ["worker.py"], 1536, python=Path(sys.executable))
+        self.assertEqual(observed_at_stop[0], 10824)
+        self.assertEqual(json.loads(ledger.read_text())["budget_mib"], 3000)
+        report = json.loads((self.directory / "run/monitor.json").read_text())
+        self.assertTrue(report["resource_pressure"])
+        self.assertEqual(report["effective_budget_mib"], 3000)
+        self.assertEqual(report["project_mib_after_own_worker_stop"], 2500)
+        self.assertFalse(report["shared_reduction_deferred"])
+        self.assertEqual(report["status"], "failed")

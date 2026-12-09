@@ -1,6 +1,7 @@
 """Shared GPU 2 launch lock, memory budget and live monitoring (MiB)."""
 
 import csv
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -141,6 +142,38 @@ def write_json(path, data):
     temp.replace(path)
 
 
+@contextmanager
+def budget_ledger_lock():
+    """Serialize ledger changes without holding or waiting for the launch lock."""
+    OUTPUTS.mkdir(parents=True, exist_ok=True)
+    with (OUTPUTS / ".gpu2-budget.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def reconcile_running_budget(state, project_used, previous_cap):
+    """Recompute the local cap; publish reductions only when existing usage fits.
+
+    Publishing a cap below current usage could make another monitor stop its
+    own worker. The caller must first stop only its own worker, then retry with
+    a fresh snapshot. If the remaining tasks still do not fit, leave the shared
+    ledger unchanged; new launches independently recompute capacity and refuse.
+    """
+    with budget_ledger_lock():
+        ledger = OUTPUTS / "gpu2_budget.json"
+        budget = json.loads(ledger.read_text())
+        if budget["uuid"] != state["uuid"]:
+            raise RuntimeError("Existing budget refers to another GPU")
+        cap, _ = capacity(state["free_mib"], project_used,
+                          min(previous_cap, budget["budget_mib"]))
+        if cap < budget["budget_mib"] and project_used <= cap:
+            # Re-read and update under the same lock to preserve unrelated
+            # fields and prevent a competing monitor from raising the cap.
+            budget.update(budget_mib=cap, last_runtime_reduction_check=state["time"])
+            write_json(ledger, budget)
+        return cap
+
+
 def stop(child):
     if child.poll() is not None:
         return
@@ -198,28 +231,30 @@ def launch(run_dir, lock, worker_args, expected_peak, *, python=None):
     project = project_processes(state)
     used_before = sum(project.values())
     ledger = OUTPUTS / "gpu2_budget.json"
-    if ledger.exists():
-        budget = json.loads(ledger.read_text())
-        if budget["uuid"] != state["uuid"]:
-            raise RuntimeError("Existing budget refers to another GPU")
-    else:
-        if project:
-            raise RuntimeError("An active project GPU job exists without a recorded shared budget")
-        budget = {"uuid": state["uuid"], "initial_snapshot": state}
-    cap, headroom = capacity(state["free_mib"], used_before, budget.get("budget_mib"))
-    pending = pending_allocations(project)
-    headroom -= pending
-    if headroom < expected_peak + RESERVE:
-        raise RuntimeError(f"Insufficient headroom: {headroom} MiB (project uses {used_before}/{cap} MiB)")
-    run_dir.mkdir(parents=True, exist_ok=True)
-    budget.update(budget_mib=cap, last_launch_check=state["time"])
-    write_json(ledger, budget)
+    with budget_ledger_lock():
+        if ledger.exists():
+            budget = json.loads(ledger.read_text())
+            if budget["uuid"] != state["uuid"]:
+                raise RuntimeError("Existing budget refers to another GPU")
+        else:
+            if project:
+                raise RuntimeError("An active project GPU job exists without a recorded shared budget")
+            budget = {"uuid": state["uuid"], "initial_snapshot": state}
+        cap, headroom = capacity(state["free_mib"], used_before, budget.get("budget_mib"))
+        pending = pending_allocations(project)
+        headroom -= pending
+        if headroom < expected_peak + RESERVE:
+            raise RuntimeError(f"Insufficient headroom: {headroom} MiB (project uses {used_before}/{cap} MiB)")
+        run_dir.mkdir(parents=True, exist_ok=True)
+        budget.update(budget_mib=cap, last_launch_check=state["time"])
+        write_json(ledger, budget)
     report = {"initial_snapshot": state, "budget_mib": cap, "estimated_peak_mib": expected_peak,
               "initial_project_processes_mib": project, "initial_headroom_mib": headroom,
               "initial_pending_smoke_allocations_mib": pending,
               "reserve_mib": RESERVE, "sampled_process_peak_mib": 0,
               "sampled_project_peak_mib": used_before, "samples": 0,
               "monitor_pid": os.getpid(), "status": "starting",
+              "effective_budget_mib": cap,
               "report_interval_seconds": REPORT_INTERVAL,
               "worker_parent_death_signal": "SIGTERM"}
     write_json(run_dir / "monitor.json", report)
@@ -248,13 +283,25 @@ def launch(run_dir, lock, worker_args, expected_peak, *, python=None):
             report.update(last_sample_at=current["time"],
                           last_process_mib=used, last_project_mib=total_used,
                           last_free_mib=current["free_mib"])
+            cap = reconcile_running_budget(current, total_used, cap)
+            report["effective_budget_mib"] = cap
+            if total_used > cap or current["free_mib"] < RESERVE:
+                report["resource_pressure"] = True
+                stop(child)  # Never stop other project workers to lower the cap.
+                try:
+                    after_stop = snapshot(state["uuid"])
+                    remaining = sum(project_processes(after_stop).values())
+                    cap = reconcile_running_budget(after_stop, remaining, cap)
+                    report.update(effective_budget_mib=cap,
+                                  project_mib_after_own_worker_stop=remaining,
+                                  shared_reduction_deferred=remaining > cap)
+                except BaseException as exc:
+                    report["after_stop_budget_check_error"] = str(exc)
+                raise RuntimeError(f"GPU limit reached: project {total_used}/{cap} MiB, free {current['free_mib']} MiB")
             sampled_at = time.monotonic()
             if sampled_at >= next_report:
                 write_json(run_dir / "monitor.json", report)
                 next_report = sampled_at + REPORT_INTERVAL
-            cap = min(cap, json.loads(ledger.read_text())["budget_mib"])
-            if total_used > cap or current["free_mib"] < RESERVE:
-                raise RuntimeError(f"GPU limit reached: project {total_used}/{cap} MiB, free {current['free_mib']} MiB")
             time.sleep(0.25)
     except BaseException as exc:
         report["error"] = str(exc) or type(exc).__name__

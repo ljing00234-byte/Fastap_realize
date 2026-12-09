@@ -103,7 +103,9 @@ def run(run_dir, args):
     state = trainer.initialize(jax.random.PRNGKey(seed))
     if args.resume is not None:
         state = load_checkpoint(args.resume, state, effective)
-    if int(state.update_count) >= target_updates:
+    initial_update_count = int(state.update_count)
+    if initial_update_count > target_updates or (initial_update_count == target_updates and
+                                                (bounded or args.resume is None)):
         raise ValueError("Checkpoint already reached the requested total update count")
     initial_params = trainer.parameters(state)
     initial_digests = [tree_digest(p) for p in initial_params]
@@ -139,6 +141,10 @@ def run(run_dir, args):
             save_checkpoint(run_dir / "checkpoints" / f"update_{int(state.update_count):06d}.msgpack", state, effective)
 
     checkpoint = run_dir / "checkpoints" / f"update_{int(state.update_count):06d}.msgpack"
+    # A completed checkpoint can be recovered into a fresh directory after an
+    # interruption during model export, without performing an extra PPO update.
+    if not checkpoint.exists():
+        save_checkpoint(checkpoint, state, effective)
     restored = load_checkpoint(checkpoint, state, effective)
     if tree_digest(restored) != tree_digest(state):
         raise AssertionError("Training checkpoint roundtrip changed state")
@@ -176,13 +182,15 @@ def run(run_dir, args):
         exports.append({"role": role, "path": str(export_path), "inference_roundtrip_equal": True,
                         "value_scale_roundtrip_equal": True,
                         "parameters_changed": tree_digest(params) != initial_digests[role]})
-    if not all(x["parameters_changed"] for x in exports):
+    if bounded and not all(x["parameters_changed"] for x in exports):
         raise AssertionError("One role did not update")
     array_leaves = [x for x in jax.tree.leaves(state) if isinstance(x, jax.Array)]
     if not array_leaves or any(any(d.platform != "gpu" for d in x.devices()) for x in array_leaves):
         raise AssertionError("Training state is not on GPU")
     report = {"status": "complete", "purpose": effective["purpose"], "hsp_stage": "S1_single_pair",
               "update_count": int(state.update_count), "environment_steps": int(state.environment_steps),
+              "initial_update_count": initial_update_count,
+              "updates_this_run": int(state.update_count) - initial_update_count,
               "validation_extra_updates": 2 if bounded else 0, "tests": tests,
               "validation_extra_environment_steps": 2 * budget if bounded else 0,
               "checkpoint_roundtrip_equal": True, "checkpoint_next_step_equal": checkpoint_next_step,

@@ -43,8 +43,8 @@ def main():
         args.agent_dir = args.agent_dir.resolve()
         if ROOT / "outputs" not in args.agent_dir.parents:
             raise ValueError("Agent exports must remain in project outputs/")
-        if not 1 <= args.eval_episodes <= 64:
-            parser.error("--eval-episodes must be between 1 and 64")
+        if not 1 <= args.eval_episodes <= 128:
+            parser.error("--eval-episodes must be between 1 and 128")
     if args.expected_peak_mib is None:
         args.expected_peak_mib = 8192 if args.action == "train" else 1536
     if not args.worker:
