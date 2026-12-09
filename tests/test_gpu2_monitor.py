@@ -1,5 +1,11 @@
 import os
+import json
+from pathlib import Path
+import signal
+import subprocess
 import sys
+import tempfile
+import time
 from types import ModuleType
 import unittest
 from unittest.mock import Mock, patch
@@ -117,3 +123,111 @@ class ProcessOwnershipTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "ownership of GPU process 41"):
                 monitor.belongs_to_project(41, "python")
         query.assert_not_called()
+
+
+class MonitorLifetimeTests(unittest.TestCase):
+    def setUp(self):
+        temporary_root = monitor.ROOT / ".tmp" / "gpu2-monitor-tests"
+        temporary_root.mkdir(parents=True, exist_ok=True)
+        self.temporary = tempfile.TemporaryDirectory(dir=temporary_root)
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = Path(self.temporary.name)
+
+    @staticmethod
+    def process_running(pid):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except FileNotFoundError:
+            return False
+        return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+    @unittest.skipUnless(sys.platform == "linux", "Parent death protection uses Linux prctl")
+    def test_guard_rejects_a_parent_that_died_before_registration(self):
+        marker = self.directory / "should-not-run"
+        command = monitor.guarded_worker_command(
+            sys.executable, ["-c", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", str(marker)],
+            parent_pid=os.getpid() + 1_000_000)
+        result = subprocess.run(command, cwd=monitor.ROOT, timeout=5, check=False)
+        self.assertEqual(result.returncode, 128 + signal.SIGTERM)
+        self.assertFalse(marker.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "Parent death protection uses Linux prctl")
+    def test_exec_worker_exits_when_monitor_parent_is_killed(self):
+        ready, terminated = self.directory / "ready", self.directory / "terminated"
+        worker = """import os, signal, sys, time
+from pathlib import Path
+def stopped(signum, frame):
+    Path(sys.argv[2]).write_text(str(signum))
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stopped)
+Path(sys.argv[1]).write_text(str(os.getpid()))
+time.sleep(60)
+"""
+        parent_code = """import subprocess, sys, time
+from scripts.gpu2_monitor import guarded_worker_command
+subprocess.Popen(guarded_worker_command(sys.executable, sys.argv[1:]), start_new_session=True)
+time.sleep(60)
+"""
+        parent = subprocess.Popen([sys.executable, "-c", parent_code, "-c", worker, str(ready), str(terminated)],
+                                  cwd=monitor.ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        child_pid = None
+        try:
+            deadline = time.monotonic() + 5
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertTrue(ready.exists(), "guarded worker did not start")
+            child_pid = int(ready.read_text())
+            parent.kill()  # Only the disposable parent process created above.
+            parent.wait(timeout=5)
+            deadline = time.monotonic() + 5
+            while not terminated.exists() and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertTrue(terminated.exists(), "worker survived its monitor parent")
+            self.assertEqual(int(terminated.read_text()), signal.SIGTERM)
+            while self.process_running(child_pid) and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertFalse(self.process_running(child_pid), "worker received SIGTERM but did not exit")
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+            parent.wait(timeout=5)
+            if child_pid is not None:
+                # Clean up only this test's isolated process group if a failing
+                # implementation left its worker alive. A zombie needs no kill.
+                if self.process_running(child_pid):
+                    try:
+                        os.killpg(child_pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+    def test_live_report_is_persisted_before_worker_exit(self):
+        run_dir = self.directory / "run"
+        state = {"time": "2026-12-09T00:00:00Z", "uuid": "GPU-test", "free_mib": 50000,
+                 "total_mib": 97887, "compute_processes": {}}
+        child = Mock(pid=41, returncode=0)
+        child.poll.side_effect = [None, None, 0]
+        lock = Mock(closed=False)
+        live_reports = []
+        def read_live_report(_):
+            live_reports.append(json.loads((run_dir / "monitor.json").read_text()))
+        with patch.dict(os.environ, {"FASTAP_ROOT": str(monitor.ROOT)}), \
+             patch.object(monitor, "OUTPUTS", self.directory), \
+             patch.object(monitor, "snapshot", return_value=state), \
+             patch.object(monitor, "project_processes", side_effect=[{}, {41: 1024}, {41: 1280}]), \
+             patch.object(monitor, "pending_allocations", return_value=0), \
+             patch.object(monitor.subprocess, "Popen", return_value=child) as start, \
+             patch.object(monitor.time, "monotonic", side_effect=[0., 6., 7.]), \
+             patch.object(monitor.time, "sleep", side_effect=read_live_report):
+            monitor.launch(run_dir, lock, ["worker.py"], 1536, python=Path(sys.executable))
+        self.assertEqual(live_reports[0]["status"], "running")
+        self.assertNotIn("finished_at", live_reports[0])
+        self.assertEqual(live_reports[0]["samples"], 1)
+        self.assertEqual(live_reports[0]["sampled_process_peak_mib"], 1024)
+        self.assertEqual(live_reports[0]["last_sample_at"], state["time"])
+        self.assertEqual(live_reports[0]["monitor_pid"], os.getpid())
+        final = json.loads((run_dir / "monitor.json").read_text())
+        self.assertEqual(final["samples"], 2)
+        self.assertEqual(final["sampled_process_peak_mib"], 1280)
+        self.assertEqual(final["status"], "complete")
+        self.assertEqual(start.call_args.args[0], monitor.guarded_worker_command(sys.executable, ["worker.py"]))
+        self.assertTrue(start.call_args.kwargs["start_new_session"])

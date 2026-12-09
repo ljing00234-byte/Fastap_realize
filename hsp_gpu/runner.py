@@ -36,12 +36,12 @@ def _finite(tree):
     return all(np.isfinite(np.asarray(x)).all() for x in jax.device_get(jax.tree.leaves(tree)))
 
 
-def run_checks(run_dir):
+def run_checks(run_dir, patterns=None):
     """Run meaningful GPU checks; isolate test executable caches between modules."""
     import jax
     loader = unittest.TestLoader()
     summary = {"tests": 0, "failures": 0, "errors": 0, "details": []}
-    for pattern in ("test_hsp_agents.py", "test_hsp_environment.py", "test_hsp_training.py"):
+    for pattern in (patterns or ("test_hsp_agents.py", "test_hsp_environment.py", "test_hsp_training.py", "test_hsp_evaluation.py")):
         suite = loader.discover(str(ROOT / "tests"), pattern=pattern)
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         summary["tests"] += result.testsRun

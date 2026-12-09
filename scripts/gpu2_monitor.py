@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import time
 
 
@@ -16,6 +17,7 @@ OUTPUTS = ROOT / "outputs"
 EXPECTED_PEAK = 2048
 BASELINE_PEAK = 4096
 RESERVE = 1024
+REPORT_INTERVAL = 5.0
 
 
 def now():
@@ -154,6 +156,38 @@ def stop(child):
         child.wait()
 
 
+def guarded_worker_command(python, worker_args, parent_pid=None):
+    """Exec the worker only after binding its lifetime to this Linux monitor."""
+    parent_pid = os.getpid() if parent_pid is None else parent_pid
+    return [str(python), str(Path(__file__).resolve()), "--guard-parent", str(parent_pid),
+            "--", str(python), *worker_args]
+
+
+def guard_and_exec(parent_pid, command):
+    """Fail closed if the monitor exits, including the setup/exec race.
+
+    This runs in a fresh interpreter before importing any GPU framework. It
+    avoids Python preexec_fn callbacks, which are unsafe in threaded launchers.
+    PR_SET_PDEATHSIG survives an ordinary exec; the worker keeps the same PID.
+    """
+    if sys.platform != "linux" or parent_pid <= 0 or not command:
+        raise RuntimeError("A Linux monitor parent and worker command are required")
+    import ctypes
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    libc = ctypes.CDLL(None, use_errno=True)
+    prctl = libc.prctl
+    prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+    prctl.restype = ctypes.c_int
+    if prctl(1, signal.SIGTERM, 0, 0, 0) != 0:  # PR_SET_PDEATHSIG
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    # Parent death before prctl is not delivered retrospectively. After prctl,
+    # the kernel supplies SIGTERM even if the parent dies just before exec.
+    if os.getppid() != parent_pid:
+        os._exit(128 + signal.SIGTERM)
+    os.execvpe(command[0], command, os.environ)
+
+
 def launch(run_dir, lock, worker_args, expected_peak, *, python=None):
     python = Path(python) if python is not None else ROOT / "envs/epymarl/bin/python"
     if not python.is_file() or os.environ.get("FASTAP_ROOT") != str(ROOT):
@@ -184,9 +218,12 @@ def launch(run_dir, lock, worker_args, expected_peak, *, python=None):
               "initial_project_processes_mib": project, "initial_headroom_mib": headroom,
               "initial_pending_smoke_allocations_mib": pending,
               "reserve_mib": RESERVE, "sampled_process_peak_mib": 0,
-              "sampled_project_peak_mib": used_before, "samples": 0}
+              "sampled_project_peak_mib": used_before, "samples": 0,
+              "monitor_pid": os.getpid(), "status": "starting",
+              "report_interval_seconds": REPORT_INTERVAL,
+              "worker_parent_death_signal": "SIGTERM"}
     write_json(run_dir / "monitor.json", report)
-    cmd = [str(python), *worker_args]
+    cmd = guarded_worker_command(python, worker_args)
     child = subprocess.Popen(cmd, cwd=ROOT, start_new_session=True,
                              env={**os.environ, "CUDA_VISIBLE_DEVICES": state["uuid"],
                                   "FASTAP_MONITORED_GPU_UUID": state["uuid"],
@@ -195,6 +232,9 @@ def launch(run_dir, lock, worker_args, expected_peak, *, python=None):
                                   "FASTAP_GPU_TOTAL_MIB": str(state["total_mib"])})
     report["pid"] = child.pid
     try:
+        report["status"] = "running"
+        write_json(run_dir / "monitor.json", report)
+        next_report = time.monotonic() + REPORT_INTERVAL
         while child.poll() is None:
             current = snapshot(state["uuid"])
             processes = project_processes(current, child.pid)
@@ -205,6 +245,13 @@ def launch(run_dir, lock, worker_args, expected_peak, *, python=None):
             report["samples"] += 1
             report["sampled_process_peak_mib"] = max(report["sampled_process_peak_mib"], used)
             report["sampled_project_peak_mib"] = max(report["sampled_project_peak_mib"], total_used)
+            report.update(last_sample_at=current["time"],
+                          last_process_mib=used, last_project_mib=total_used,
+                          last_free_mib=current["free_mib"])
+            sampled_at = time.monotonic()
+            if sampled_at >= next_report:
+                write_json(run_dir / "monitor.json", report)
+                next_report = sampled_at + REPORT_INTERVAL
             cap = min(cap, json.loads(ledger.read_text())["budget_mib"])
             if total_used > cap or current["free_mib"] < RESERVE:
                 raise RuntimeError(f"GPU limit reached: project {total_used}/{cap} MiB, free {current['free_mib']} MiB")
@@ -214,7 +261,8 @@ def launch(run_dir, lock, worker_args, expected_peak, *, python=None):
         stop(child)
         raise
     finally:
-        report.update(finished_at=now(), returncode=child.returncode)
+        report.update(finished_at=now(), returncode=child.returncode,
+                      status="failed" if "error" in report or child.returncode else "complete")
         write_json(run_dir / "monitor.json", report)
     if child.returncode:
         raise SystemExit(child.returncode)
@@ -240,3 +288,9 @@ def run_monitored(run_dir, worker_args, expected_peak, *, python=None):
 
 def interrupt(signum, frame):
     raise KeyboardInterrupt(f"Received signal {signum}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 6 or sys.argv[1] != "--guard-parent" or sys.argv[3] != "--":
+        raise SystemExit("Private GPU monitor worker guard; use a project training launcher")
+    guard_and_exec(int(sys.argv[2]), sys.argv[4:])

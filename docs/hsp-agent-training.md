@@ -4,6 +4,8 @@
 
 这是依据作者源码编写的 JAX 移植，**不是原作者代码原样运行，也不是完整 HSP 复现**。当前没有实现 S2 自适应 ego、MEP 或候选伙伴筛选；短测通过也不能说明伙伴已经学会合作或训练已经收敛。之前只检查游戏环境的记录见 [历史环境检查](hsp-gpu-environment.md)。
 
+后续已增加冻结模型的完整回合评估、随机/停留队友替换对照和学习曲线工具；首次实际训练的配置与结论见 [首个候选队友记录](hsp-first-teammate.md)。
+
 ## 1. 来源与配置
 
 作者仓库为 [samjia2000/HSP](https://github.com/samjia2000/HSP)，本地位于 `third_party/HSP`，固定提交 `79be728dafaa6217cc15d285525bb4dc149bdeda`。静态布局读取时检查提交及跟踪文件是否被修改；没有执行作者的 CPU 游戏引擎，也没有修改安装包中的 JaxMARL 环境源码。
@@ -35,8 +37,9 @@
 | `hsp_gpu/contracts.py` | agent 与环境的接口约定 | `Agent`、`Environment` |
 | `hsp_gpu/training.py` | 采样、角色映射、GAE、PPO、ValueNorm | `S1Trainer(agent, env, config, weights)`；`initialize(key)`；`update(state)` |
 | `hsp_gpu/checkpoints.py` | 全状态保存恢复、独立模型导出加载 | `save_checkpoint`、`load_checkpoint`、`export_agent`、`load_agent` |
+| `hsp_gpu/evaluation.py` | 冻结模型的完整回合与队友替换对照，不导入训练器 | `evaluate_pair`、`evaluate_policies` |
 | `hsp_gpu/runner.py` | 更新循环、检查、日志、文件输出 | 由 CLI 调用，不在导入时启动训练 |
-| `scripts/run_hsp_gpu.py` | GPU 预算准入、监控和启动 | `--action check/smoke/train` |
+| `scripts/run_hsp_gpu.py` | GPU 预算准入、监控和启动 | `--action check/smoke/train/evaluate` |
 
 环境的 `reset(key)` 返回 `(obs, state)`；`step(key, state, actions)` 返回 `(obs, state, base_reward, done, info)`。其中观测形状为 `[2, 5, 8, 26]`，动作是两个玩家各一个整数，共 6 种动作；`base_reward` 是共享任务奖励标量，`info["features"]` 为 `[2, 13]`，`info["dense_reward"]` 为 `[2]`。
 
