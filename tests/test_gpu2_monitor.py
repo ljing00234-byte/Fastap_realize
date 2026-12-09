@@ -47,6 +47,18 @@ class GPUBackendSelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "physical GPU 2"):
             nest_launcher.initialize_gpu(allow_host_callbacks=True)
 
+    def test_benchmark_allocator_keeps_same_admitted_process_budget(self):
+        os.environ["FASTAP_EXPECTED_PEAK_MIB"] = "1536"
+        nest_launcher.initialize_gpu(allocator_overhead_mib=768)
+        pool = float(os.environ["XLA_CLIENT_MEM_FRACTION"]) * self.state["total_mib"]
+        self.assertAlmostEqual(pool + 768, 1536)
+        self.assertEqual(os.environ["FASTAP_EXPECTED_PEAK_MIB"], "1536")
+        self.assertEqual(os.environ["FASTAP_ALLOCATOR_OVERHEAD_MIB"], "768")
+
+    def test_allocator_rejects_insufficient_context_reserve(self):
+        with self.assertRaisesRegex(ValueError, "768 MiB"):
+            nest_launcher.initialize_gpu(allocator_overhead_mib=512)
+
 
 class ProcessOwnershipTests(unittest.TestCase):
     def test_jaxaht_reserves_peak_before_full_allocation(self):

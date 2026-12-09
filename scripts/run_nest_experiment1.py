@@ -13,14 +13,17 @@ sys.path.insert(0, str(ROOT))
 from scripts.gpu2_monitor import run_monitored, snapshot
 
 
-def initialize_gpu(*, allow_host_callbacks=False):
+def initialize_gpu(*, allow_host_callbacks=False, allocator_overhead_mib=1024):
     expected = os.environ.get("FASTAP_MONITORED_GPU_UUID")
     if not expected or os.environ.get("CUDA_VISIBLE_DEVICES") != expected:
         raise RuntimeError("Use this script's monitored parent launcher")
     state = snapshot(expected)
     peak = int(os.environ["FASTAP_EXPECTED_PEAK_MIB"])
+    if allocator_overhead_mib < 768:
+        raise ValueError("Keep at least 768 MiB outside the JAX allocator")
     # Leave room for the CUDA context and allocations outside the JAX BFC pool.
-    pool_mib = max(256, peak - 1024)
+    pool_mib = max(256, peak - allocator_overhead_mib)
+    os.environ["FASTAP_ALLOCATOR_OVERHEAD_MIB"] = str(allocator_overhead_mib)
     fraction = pool_mib / state["total_mib"]
     os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
     os.environ.pop("XLA_PYTHON_CLIENT_MEM_FRACTION", None)

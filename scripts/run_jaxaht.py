@@ -93,7 +93,7 @@ def probe(run_dir, jax):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path)
-    parser.add_argument("--stage", default="probe", choices=("probe", "test", "plan", "brdiv", "trajedi",
+    parser.add_argument("--stage", default="probe", choices=("probe", "test", "plan", "benchmark", "brdiv", "trajedi",
                                                            "ego-brdiv", "ego-trajedi", "ego-union"))
     parser.add_argument("--expected-peak-mib", type=int, default=8192)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
@@ -115,13 +115,20 @@ def main():
         run_monitored(run_dir / "launches" / stamp, worker, args.expected_peak_mib,
                       python=ROOT / "envs/jaxaht/bin/python")
         return
-    jax, _ = initialize_gpu(allow_host_callbacks=True)
+    # Bounded benchmarks reserve 768 MiB for the measured CUDA context and
+    # library overhead. Their admitted process peak and shared cap are unchanged.
+    jax, _ = initialize_gpu(allow_host_callbacks=True,
+                          allocator_overhead_mib=768 if args.stage == "benchmark" else 1024)
     sys.path.insert(0, str(UPSTREAM))
     if args.stage == "probe":
         probe(run_dir, jax)
     elif args.stage == "test":
         import pytest
         raise SystemExit(pytest.main(["-q", *(extra or ["tests/test_gpu2_monitor.py"])]))
+    elif args.stage == "benchmark":
+        from jaxaht_integration.benchmark import main as benchmark
+        with jax.default_device(jax.devices("gpu")[0]):
+            benchmark(["--run-dir", str(run_dir), *extra])
     else:
         from jaxaht_integration.pipeline import main as pipeline
         with jax.default_device(jax.devices("gpu")[0]):
