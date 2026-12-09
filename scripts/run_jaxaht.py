@@ -93,7 +93,7 @@ def probe(run_dir, jax):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path)
-    parser.add_argument("--stage", default="probe", choices=("probe", "test", "plan", "benchmark", "brdiv", "trajedi",
+    parser.add_argument("--stage", default="probe", choices=("probe", "test", "plan", "benchmark", "check-brdiv", "brdiv", "trajedi",
                                                            "ego-brdiv", "ego-trajedi", "ego-union"))
     parser.add_argument("--expected-peak-mib", type=int, default=8192)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
@@ -129,6 +129,10 @@ def main():
         from jaxaht_integration.benchmark import main as benchmark
         with jax.default_device(jax.devices("gpu")[0]):
             benchmark(["--run-dir", str(run_dir), *extra])
+    elif args.stage == "check-brdiv":
+        from jaxaht_integration.functionality import main as check_functionality
+        with jax.default_device(jax.devices("gpu")[0]):
+            check_functionality(["--run-dir", str(run_dir), *extra])
     else:
         from jaxaht_integration.pipeline import main as pipeline
         with jax.default_device(jax.devices("gpu")[0]):

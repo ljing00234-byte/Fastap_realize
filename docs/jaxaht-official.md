@@ -74,7 +74,9 @@ envs/jaxaht/bin/python -B scripts/run_jaxaht.py outputs/jaxaht_full_seed7/ego-un
 
 三组 ego 的有效 PPO 配置逐项相同，初始权重文件 SHA-256 相同，训练后源队友权重文件哈希保持不变。20 个配置/资源测试及 34 个子测试通过，新增入口静态检查通过。验证结束后，本项目进程已释放 GPU 显存。
 
-此后已启动正式 BRDiv K8 训练；吞吐诊断和 128 环境候选配置见 [BRDiv 性能检查](brdiv-performance.md)。当前正式任务继续使用原 64 环境配置，性能测试没有替换该任务。
+此后正式 BRDiv K8、seed 7 训练已完成，实际执行 329,984,000 步，记录总耗时约 82 分钟，使用原 64 环境配置。吞吐诊断和未用于此轮训练的 128 环境候选配置见 [BRDiv 性能检查](brdiv-performance.md)。
+
+2026-12-09 的[功能检查](brdiv-functionality.md)确认原生与导出模型接口正常，但 8 个原生配对在空物品、随机位置条件下各 32 局均未出餐。当前需先排查学习质量，再推进正式 ego；这不支持对 BRDiv 方法或 NEST 动机下结论。新的[总计划](nest-official-motivation-plan.md)与[双语 HTML](../reports/nest-motivation/index.html)记录后续流程和结果。
 
 调试中已修复短程检查点槽位不足、检查点回读请求不可用的 CPU 后端、官方 PPO 日志回调与仅 CUDA 初始化冲突三处集成问题；早期失败记录保留，最终统计仅采用成功复验。这里的“通过”表示接口和数值流程正常，不表示队友会做饭、ego 已收敛或任何 motivation 成立。
 

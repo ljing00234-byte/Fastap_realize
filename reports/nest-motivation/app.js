@@ -1,338 +1,398 @@
-"use strict";
+/* Offline NEST report. Imported values are rendered as text, never HTML. */
+(function () {
+  "use strict";
 
-// Pure validation is also exported for offline checks; browser data is never HTML.
-(function (root) {
-  const STATUSES = ["planned", "validating", "training", "evaluating", "partial", "complete", "failed"];
-  const CONDITIONS = ["trajectory", "strategy", "union", "nested"];
-  const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-  const numberOrNull = (v) => v === null || (typeof v === "number" && Number.isFinite(v));
-  function validateMatrix(value, rows, cols, path) {
-    if (value === undefined || value === null) return;
-    if (!Array.isArray(value) || value.length !== rows || value.some((r) => !Array.isArray(r) || r.length !== cols || r.some((v) => !numberOrNull(v)))) {
-      throw new Error(`${path}: expected ${rows} × ${cols} finite numbers or null.`);
+  const METHODS = ["trajedi", "brdiv"];
+  const EGOS = ["trajedi", "brdiv", "union"];
+  const RUNS = ["brdiv", "trajedi", "ego_trajedi", "ego_brdiv", "ego_union"];
+  const MATRIX_FIELDS = ["values", "standard_errors", "seeds", "episodes_per_cell", "source"];
+  const FAILURE_KEYS = ["strategy_uncovered", "execution_brittle", "unclassified"];
+  const FINDING_KEYS = ["1", "2", "3", "5"];
+  const STATUSES = ["planned", "running", "complete", "failed"];
+  const FINDINGS = ["pending", "supported", "not_supported", "inconclusive"];
+  const REPOSITORY = "https://github.com/LARG/jax-aht";
+  const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+  const finite = value => typeof value === "number" && Number.isFinite(value);
+  const integer = (value, minimum = 0) => Number.isInteger(value) && value >= minimum;
+
+  function assert(condition, message) {
+    if (!condition) throw new Error(message);
+  }
+  function exactKeys(value, expected, label) {
+    assert(isObject(value), label + " must be an object");
+    const actual = Object.keys(value).sort();
+    const keys = expected.slice().sort();
+    assert(actual.length === keys.length && actual.every((key, i) => key === keys[i]),
+      label + " must contain exactly: " + keys.join(", "));
+  }
+  function nullableText(value, label) {
+    assert(value === null || typeof value === "string", label + " must be text or null");
+  }
+  function validSeeds(value, label) {
+    assert(Array.isArray(value) && value.every(seed => integer(seed)) && new Set(value).size === value.length,
+      label + " must contain distinct nonnegative integer seeds");
+  }
+  function matrix(value, size, label, nonnegative = false) {
+    if (value === null) return;
+    assert(Array.isArray(value) && value.length === size && value.every(row =>
+      Array.isArray(row) && row.length === size && row.every(cell =>
+        cell === null || (finite(cell) && (!nonnegative || cell >= 0)))),
+    label + " must contain " + size + " rows and columns of finite numbers or null");
+  }
+  function measuredMatrix(block, size, label) {
+    matrix(block.values, size, label + ".values");
+    matrix(block.standard_errors, size, label + ".standard_errors", true);
+    validSeeds(block.seeds, label + ".seeds");
+    assert(block.episodes_per_cell === null || integer(block.episodes_per_cell, 1),
+      label + ".episodes_per_cell must be a positive integer or null");
+    nullableText(block.source, label + ".source");
+    if (block.standard_errors !== null) {
+      block.standard_errors.forEach((row, i) => row.forEach((value, j) => {
+        assert(value === null || (block.values !== null && block.values[i][j] !== null),
+          label + ": standard errors require measured values at the same cells");
+      }));
+    }
+    const hasMeasurements = block.values !== null && block.values.some(row => row.some(cell => cell !== null));
+    if (hasMeasurements) {
+      assert(block.seeds.length > 0 && block.episodes_per_cell !== null &&
+        typeof block.source === "string" && block.source.trim().length > 0,
+      label + ": measurements require source, seeds and episodes_per_cell");
     }
   }
-  function validateText(value, path) {
-    if (value !== undefined && value !== null && typeof value !== "string" && !(isObject(value) && [value.zh, value.en].every((v) => v === undefined || typeof v === "string"))) {
-      throw new Error(`${path}: expected text or {zh, en}.`);
-    }
-  }
-  function validateResults(value) {
-    if (value === null) return null;
-    if (!isObject(value) || value.schema_version !== 1) throw new Error("Expected a JSON object with schema_version: 1.");
-    for (const key of ["updated_at", "source"]) if (value[key] !== undefined && typeof value[key] !== "string") throw new Error(`${key}: expected text.`);
-    for (let n = 1; n <= 3; n++) {
-      const e = value[`experiment${n}`];
-      if (e === undefined || e === null) continue;
-      if (!isObject(e)) throw new Error(`experiment${n}: expected an object.`);
-      if (e.status !== undefined && !STATUSES.includes(e.status)) throw new Error(`experiment${n}.status: unsupported status.`);
-      if (e.seeds !== undefined && (!Array.isArray(e.seeds) || e.seeds.some((s) => !(typeof s === "string" || (typeof s === "number" && Number.isInteger(s)))) || new Set(e.seeds).size !== e.seeds.length)) throw new Error(`experiment${n}.seeds: expected distinct seed identifiers.`);
-      if (e.metadata !== undefined && !isObject(e.metadata)) throw new Error(`experiment${n}.metadata: expected an object.`);
-      validateText(e.finding, `experiment${n}.finding`);
-    }
-    const e1 = value.experiment1;
-    if (e1) {
-      for (const key of ["raw_returns", "normalized_returns", "standard_errors"]) validateMatrix(e1[key], 16, 20, `experiment1.${key}`);
-      if (e1.standard_errors && e1.standard_errors.some((row) => row.some((v) => v !== null && v < 0))) throw new Error("Standard errors cannot be negative.");
-      for (const [key, size] of [["row_labels", 16], ["column_labels", 20]]) {
-        if (e1[key] !== undefined && (!Array.isArray(e1[key]) || e1[key].length !== size || e1[key].some((s) => typeof s !== "string" || s.length > 200))) throw new Error(`experiment1.${key}: expected ${size} short labels.`);
+  function validateResults(data) {
+    assert(isObject(data) && data.schema_version === 2,
+      "Expected schema_version: 2; legacy controlled/script results are not accepted");
+    exactKeys(data, ["schema_version", "scope", "updated_at", "provenance", "runs", "protocol",
+      "crossplay", "statistics", "ego", "findings"].concat(Object.prototype.hasOwnProperty.call(data, "functionality") ? ["functionality"] : []), "report");
+    assert(data.scope === "official-jaxaht-reproduction", "scope must be official-jaxaht-reproduction");
+    assert(typeof data.updated_at === "string" && data.updated_at.trim().length > 0, "updated_at must be nonempty text");
+    exactKeys(data.provenance, ["repository", "commit"], "provenance");
+    assert(data.provenance.repository === REPOSITORY, "Expected the official JaxAHT repository");
+    assert(typeof data.provenance.commit === "string" && /^[0-9a-f]{40}$/.test(data.provenance.commit),
+      "provenance.commit must be a full lowercase Git SHA");
+    exactKeys(data.runs, RUNS, "runs");
+    RUNS.forEach(name => {
+      const run = data.runs[name];
+      const label = "runs." + name;
+      exactKeys(run, ["status", "completed_seeds", "population_size", "actual_steps", "seconds", "convergence_verified", "artifact"], label);
+      assert(STATUSES.includes(run.status), label + ".status is invalid");
+      validSeeds(run.completed_seeds, label + ".completed_seeds");
+      assert(run.population_size === (name === "ego_union" ? 16 : 8), label + ".population_size is invalid");
+      assert(run.actual_steps === null || integer(run.actual_steps, 1), label + ".actual_steps must be a positive integer or null");
+      assert(run.seconds === null || (finite(run.seconds) && run.seconds >= 0), label + ".seconds must be nonnegative or null");
+      assert(typeof run.convergence_verified === "boolean", label + ".convergence_verified must be boolean");
+      nullableText(run.artifact, label + ".artifact");
+      if (run.status === "complete") {
+        assert(run.completed_seeds.length > 0 && run.actual_steps !== null && typeof run.artifact === "string" && run.artifact.trim().length > 0,
+          label + ": complete requires steps, completed_seeds and an artifact reference");
       }
-      if (e1.status === "complete" && (!e1.raw_returns || e1.raw_returns.some((row) => row.some((v) => v === null)))) throw new Error("Complete experiment1 requires all 320 raw returns. Use partial while cells are missing.");
+    });
+    exactKeys(data.protocol, ["matched_generation_steps", "paper_alignment_verified", "diagnostic_panel_calibrated", "thresholds_registered"], "protocol");
+    assert(data.protocol.matched_generation_steps === null || integer(data.protocol.matched_generation_steps, 1),
+      "protocol.matched_generation_steps must be a positive integer or null");
+    ["paper_alignment_verified", "diagnostic_panel_calibrated", "thresholds_registered"].forEach(key => {
+      assert(typeof data.protocol[key] === "boolean", "protocol." + key + " must be boolean");
+    });
+    exactKeys(data.crossplay, METHODS, "crossplay");
+    METHODS.forEach(name => {
+      exactKeys(data.crossplay[name], MATRIX_FIELDS, "crossplay." + name);
+      measuredMatrix(data.crossplay[name], 8, "crossplay." + name);
+    });
+    exactKeys(data.statistics, METHODS, "statistics");
+    METHODS.forEach(name => {
+      const block = data.statistics[name];
+      const label = "statistics." + name;
+      const keys = ["strategy_count", "members_per_group", "partner_specific_fraction"];
+      exactKeys(block, keys.concat(["source"]), label);
+      nullableText(block.source, label + ".source");
+      keys.forEach(key => {
+        const low = key === "members_per_group" ? 1 : 0;
+        const high = key === "partner_specific_fraction" ? 1 : 8;
+        assert(block[key] === null || (finite(block[key]) && block[key] >= low && block[key] <= high),
+          label + "." + key + " must be between " + low + " and " + high + ", or null");
+      });
+      if (keys.some(key => block[key] !== null)) {
+        assert(typeof block.source === "string" && block.source.trim().length > 0, label + ": measurements require source");
+      }
+    });
+    exactKeys(data.ego, EGOS, "ego");
+    EGOS.forEach(name => {
+      const block = data.ego[name];
+      const label = "ego." + name;
+      exactKeys(block, MATRIX_FIELDS.concat(["failures"]), label);
+      measuredMatrix(block, 4, label);
+      exactKeys(block.failures, FAILURE_KEYS, label + ".failures");
+      const counts = FAILURE_KEYS.map(key => block.failures[key]);
+      if (counts.some(count => count !== null)) {
+        assert(counts.every(count => integer(count)) && counts.reduce((a, b) => a + b, 0) <= 16,
+          label + ".failures must be all null, or nonnegative integer counts summing to at most 16");
+        assert(typeof block.source === "string" && block.source.trim().length > 0, label + ".failures requires source");
+      }
+    });
+    exactKeys(data.findings, FINDING_KEYS, "findings");
+    assert(FINDING_KEYS.every(key => FINDINGS.includes(data.findings[key])), "findings contains an unsupported status");
+    if (data.functionality !== undefined && data.functionality !== null) {
+      const block = data.functionality;
+      exactKeys(block, ["checked_at", "evaluation_seed", "episodes_per_member", "source", "interface_checks_passed", "rows"], "functionality");
+      assert(typeof block.checked_at === "string" && block.checked_at.trim().length > 0, "functionality.checked_at must be nonempty text");
+      assert(integer(block.evaluation_seed), "functionality.evaluation_seed must be a nonnegative integer");
+      assert(integer(block.episodes_per_member, 1), "functionality.episodes_per_member must be a positive integer");
+      assert(typeof block.source === "string" && block.source.trim().length > 0, "functionality.source must be nonempty text");
+      assert(typeof block.interface_checks_passed === "boolean", "functionality.interface_checks_passed must be boolean");
+      assert(Array.isArray(block.rows) && block.rows.length === 8, "functionality.rows must contain eight members");
+      const seen = new Set();
+      block.rows.forEach(row => {
+        exactKeys(row, ["member", "official_mean_return", "official_positive_episodes", "empty_mean_return", "empty_positive_episodes", "empty_onion_in_pot"], "functionality.row");
+        assert(integer(row.member) && row.member < 8 && !seen.has(row.member), "functionality members must be distinct integers from 0 to 7");
+        seen.add(row.member);
+        ["official_mean_return", "empty_mean_return"].forEach(key => assert(finite(row[key]), "functionality." + key + " must be finite"));
+        ["official_positive_episodes", "empty_positive_episodes"].forEach(key => assert(integer(row[key]) && row[key] <= block.episodes_per_member, "functionality." + key + " must be an episode count"));
+        assert(finite(row.empty_onion_in_pot) && row.empty_onion_in_pot >= 0, "functionality.empty_onion_in_pot must be nonnegative");
+      });
     }
-    const e2 = value.experiment2;
-    if (e2 && e2.metrics !== undefined) {
-      if (!isObject(e2.metrics)) throw new Error("experiment2.metrics: expected an object.");
-      for (const key of ["trajectory_distance", "response_loss"]) {
-        const metric = e2.metrics[key];
-        if (metric === undefined || metric === null) continue;
-        if (!isObject(metric)) throw new Error(`experiment2.metrics.${key}: expected an object.`);
-        validateText(metric.unit, `${key}.unit`);
-        for (const group of ["same_strategy", "different_strategy"]) {
-          const result = metric[group];
-          if (result === undefined || result === null) continue;
-          if (!isObject(result) || !numberOrNull(result.mean)) throw new Error(`${key}.${group}: expected {mean: number|null}.`);
-          if (result.ci95 !== undefined && result.ci95 !== null && (!Array.isArray(result.ci95) || result.ci95.length !== 2 || result.ci95.some((v) => typeof v !== "number" || !Number.isFinite(v)) || result.ci95[0] > result.ci95[1])) throw new Error(`${key}.${group}.ci95: expected [lower, upper].`);
+    return data;
+  }
+
+  if (typeof module !== "undefined" && module.exports) module.exports = { validateResults };
+  if (typeof document === "undefined" || typeof window === "undefined") return;
+
+  let language = "zh";
+  let data;
+  let bundled;
+  let importedName = null;
+  let importMessage = null;
+  const t = (zh, en) => language === "zh" ? zh : en;
+  const names = { trajedi: "TrajeDi", brdiv: "BRDiv", union: "Union" };
+  const $ = id => document.getElementById(id);
+  const number = (value, digits = 0) => value === null ? "—" : value.toLocaleString(language === "zh" ? "zh-CN" : "en-US", { maximumFractionDigits: digits });
+  const clone = value => JSON.parse(JSON.stringify(value));
+  function node(tag, className, content) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (content !== undefined) el.textContent = content;
+    return el;
+  }
+  function append(parent, ...children) {
+    children.forEach(child => parent.appendChild(child));
+    return parent;
+  }
+  function replace(id, ...children) {
+    const parent = $(id);
+    if (parent) parent.replaceChildren(...children);
+  }
+  function methodName(name) { return name === "union" ? t("合并队友库", "Union") : names[name]; }
+  function badge(text, status = "pending") { return node("span", "status-badge " + status, text); }
+  function measuredValues(collection) {
+    return Object.values(collection).flatMap(block => block.values === null ? [] : block.values.flat().filter(value => value !== null));
+  }
+  function commonScale(collection) {
+    const values = measuredValues(collection);
+    return values.length ? { min: Math.min(0, ...values), max: Math.max(0, ...values) } : null;
+  }
+  function color(value, scale) {
+    const ratio = scale.max === scale.min ? 0 : (value - scale.min) / (scale.max - scale.min);
+    const low = [245, 239, 250], high = [86, 50, 132];
+    return { background: "rgb(" + low.map((v, i) => Math.round(v + (high[i] - v) * ratio)).join(",") + ")", foreground: ratio > .58 ? "#ffffff" : "#563284" };
+  }
+  function renderMatrix(name, block, size, scale, ego) {
+    const card = node("article", "chart-card");
+    const measured = block.values === null ? 0 : block.values.flat().filter(value => value !== null).length;
+    append(card, append(node("div", "card-header"), node("h4", "", methodName(name) + (ego ? " ego" : "")),
+      badge(measured ? t("已测量 ", "Measured ") + measured + "/" + size * size : t("结果待填", "Results to be filled"), measured ? "complete" : "pending")));
+    const wrap = node("div", "table-scroll");
+    const table = node("table", "heatmap-table");
+    table.setAttribute("aria-label", methodName(name) + " " + (ego ? t("4×4 外部诊断回报", "4 by 4 external diagnostic returns") : t("8×8 内部交叉配对回报", "8 by 8 internal cross-play returns")));
+    const header = node("tr");
+    const corner = node("th", "", ego ? "S / E" : "T / P");
+    corner.scope = "col";
+    header.appendChild(corner);
+    for (let col = 0; col < size; col++) {
+      const th = node("th", "", (ego ? "E" : "P") + (col + 1));
+      th.scope = "col";
+      header.appendChild(th);
+    }
+    table.appendChild(append(node("thead"), header));
+    const body = node("tbody");
+    for (let row = 0; row < size; row++) {
+      const tr = node("tr");
+      const th = node("th", "", (ego ? "S" : "T") + (row + 1));
+      th.scope = "row";
+      tr.appendChild(th);
+      for (let col = 0; col < size; col++) {
+        const value = block.values === null ? null : block.values[row][col];
+        const error = block.standard_errors === null ? null : block.standard_errors[row][col];
+        const cell = node("td", "heat-cell" + (value === null ? " missing" : ""));
+        cell.appendChild(node("span", "cell-value", number(value, 1)));
+        let label = (ego ? "S" : "T") + (row + 1) + " × " + (ego ? "E" : "P") + (col + 1) + ": ";
+        label += value === null ? t("尚未测量，不代表零分或失败", "Not measured; not zero or failure") : t("回报 ", "Return ") + number(value, 2);
+        if (error !== null) label += t("；标准误 ", "; standard error ") + number(error, 2);
+        cell.title = label;
+        cell.setAttribute("aria-label", label);
+        if (value !== null && scale) {
+          const colors = color(value, scale);
+          cell.style.backgroundColor = colors.background;
+          cell.style.color = colors.foreground;
         }
+        tr.appendChild(cell);
       }
+      body.appendChild(tr);
     }
-    const e3 = value.experiment3;
-    if (e3 && e3.conditions !== undefined) {
-      if (!Array.isArray(e3.conditions)) throw new Error("experiment3.conditions: expected an array.");
-      const used = new Set();
-      for (const condition of e3.conditions) {
-        if (!isObject(condition) || !CONDITIONS.includes(condition.id) || used.has(condition.id)) throw new Error("experiment3.conditions: unknown or duplicated condition id.");
-        used.add(condition.id);
-        for (const key of ["raw_returns", "normalized_returns"]) validateMatrix(condition[key], 4, 4, `experiment3.${condition.id}.${key}`);
-        for (const key of ["coverage", "robustness"]) if (condition[key] !== undefined && !numberOrNull(condition[key])) throw new Error(`${condition.id}.${key}: expected a finite number or null.`);
-        if (condition.coverage !== undefined && condition.coverage !== null && (condition.coverage < 0 || condition.coverage > 1)) throw new Error("Coverage must lie between 0 and 1.");
-      }
-    }
-    return value;
-  }
-  if (typeof module !== "undefined" && module.exports) module.exports = { validateResults, validateMatrix };
-  if (typeof document === "undefined") return;
-
-  let lang = "zh", mode = "raw", data = null;
-  try { lang = localStorage.getItem("nest-report-language") === "en" ? "en" : "zh"; } catch (_) { /* file:// or privacy mode */ }
-  const t = (zh, en) => lang === "zh" ? zh : en;
-  const byId = (id) => document.getElementById(id);
-  const text = (node, value) => { node.textContent = value; };
-  const localized = (value) => typeof value === "string" ? value : value && (value[lang] || value.zh || value.en) || "";
-  const format = (v, digits = 2) => Number.isFinite(v) ? v.toLocaleString(lang === "zh" ? "zh-CN" : "en", { maximumFractionDigits: digits, minimumFractionDigits: digits }) : "—";
-  const emptyMatrix = (rows, cols) => Array.from({ length: rows }, () => Array(cols).fill(null));
-  const defaultRows = Array.from({ length: 16 }, (_, i) => `S${Math.floor(i / 4) + 1}V${i % 4 + 1}`);
-  const defaultColumns = [...defaultRows.map((id) => `BR-${id}`), ...Array.from({ length: 4 }, (_, i) => `SH-S${i + 1}`)];
-  let initialError = "";
-  try { data = validateResults(root.NEST_RESULTS === undefined ? null : root.NEST_RESULTS); }
-  catch (error) { initialError = error.message; }
-  const bundledData = data;
-  const translations = Array.from(document.querySelectorAll("[data-en]")).map((element) => ({ element, zh: element.textContent, en: element.dataset.en }));
-  const ariaTranslations = Array.from(document.querySelectorAll("[data-aria-en]")).map((element) => ({ element, zh: element.getAttribute("aria-label"), en: element.dataset.ariaEn }));
-  function element(tag, className, content) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (content !== undefined) node.textContent = content;
-    return node;
-  }
-  function statusLabel(value) {
-    const labels = {
-      planned: ["等待结果", "Awaiting results"], validating: ["校验中", "Validating"], training: ["训练中", "Training"],
-      evaluating: ["评测中", "Evaluating"], partial: ["部分结果", "Partial results"], complete: ["结果已导入", "Results available"], failed: ["运行需检查", "Run needs attention"]
-    };
-    return t(...(labels[value] || labels.planned));
-  }
-  function updateStatus(id, exp) {
-    const value = exp && exp.status || "planned";
-    byId(id).dataset.status = value;
-    text(byId(id), statusLabel(value));
-  }
-  function paint(value, maximum) {
-    if (value === null || !Number.isFinite(value)) return {};
-    const fraction = Math.max(0, Math.min(1, value / (maximum || 1)));
-    const from = [244, 239, 249], to = [86, 50, 132];
-    return { background: `rgb(${from.map((a, i) => Math.round(a + (to[i] - a) * fraction)).join(",")})`, color: fraction > 0.62 ? "#fff" : "#3e245e" };
-  }
-  function applyColor(node, value, maximum) { Object.assign(node.style, paint(value, maximum)); }
-  function finding(id, exp) {
-    text(byId(id), localized(exp && exp.finding) || t("等待实测与审核；不以预期图形代替结论。", "Awaiting measurements and review; expected patterns are not findings."));
-  }
-  function renderGrid() {
-    const table = element("table", "setup-grid");
-    const header = element("tr"); header.append(element("th", "", t("策略／做法", "Strategy / variant")));
-    for (let v = 1; v <= 4; v++) header.append(element("th", "", `V${v}`));
-    table.append(header);
-    for (let s = 1; s <= 4; s++) {
-      const row = element("tr"); const heading = element("th", "", `S${s}`); heading.scope = "row"; row.append(heading);
-      for (let v = 1; v <= 4; v++) row.append(element("td", s === 4 || v === 4 ? "heldout" : "", s === 4 || v === 4 ? t("留出", "Held out") : t("训练", "Train")));
-      table.append(row);
-    }
-    byId("training-grid").replaceChildren(table);
+    table.appendChild(body);
+    wrap.appendChild(table);
+    card.appendChild(wrap);
+    const legend = node("div", "legend");
+    if (scale) append(legend, node("span", "", number(scale.min, 1)), node("span", "legend-gradient"), node("span", "", number(scale.max, 1)), node("span", "", t("同组统一色阶", "Shared scale")));
+    else append(legend, node("span", "", t("— = 尚未测量；不是 0 分", "— = unmeasured; not zero")));
+    card.appendChild(legend);
+    const caption = measured ? t("训练种子：", "Training seeds: ") + block.seeds.join(", ") + t(" · 每格回合数：", " · Episodes/cell: ") + number(block.episodes_per_cell) : t("结果待填。", "Results to be filled.");
+    append(card, node("p", "chart-caption", caption));
+    if (block.source) append(card, node("p", "chart-caption source-path", t("来源：", "Source: ") + block.source));
+    return card;
   }
   function renderCrossplay() {
-    const exp = data && data.experiment1 || {};
-    const metadata = exp.metadata || {};
-    // Optional metadata must not make an otherwise valid report unusable.
-    let normalizedErrors = null;
-    try {
-      const candidate = metadata.normalized_standard_errors;
-      validateMatrix(candidate, 16, 20, "metadata.normalized_standard_errors");
-      if (Array.isArray(candidate) && !candidate.some((row) => row.some((v) => v !== null && v < 0))) normalizedErrors = candidate;
-    } catch (_) { /* Ignore malformed optional uncertainty; never substitute raw SE. */ }
-    const errors = mode === "raw" ? exp.standard_errors : normalizedErrors;
-    const matrix = exp[mode === "raw" ? "raw_returns" : "normalized_returns"] || emptyMatrix(16, 20);
-    const rows = exp.row_labels || defaultRows, columns = exp.column_labels || defaultColumns;
-    const values = matrix.flat().filter((v) => v !== null && Number.isFinite(v));
-    const maximum = mode === "normalized" ? 1 : Math.max(1, ...values);
-    const table = element("table", "matrix");
-    table.setAttribute("aria-label", t("交叉配对回报", "Cross-play returns"));
-    const thead = element("thead"), groups = element("tr");
-    const axis = element("th", "row-label", t("队友", "Teammate")); axis.rowSpan = 2; groups.append(axis);
-    const specialist = element("th", "group-head group-end", t("16 个专门伙伴", "16 specialist partners")); specialist.colSpan = 16; groups.append(specialist);
-    const shared = element("th", "group-head", t("4 个共享伙伴", "4 shared partners")); shared.colSpan = 4; groups.append(shared);
-    thead.append(groups);
-    const labels = element("tr");
-    columns.forEach((label, col) => {
-      const th = element("th", `col-label${col === 15 ? " group-end" : ""}`, label.replace(/^BR-/, "").replace(/^SH-/, ""));
-      th.scope = "col"; th.title = label; labels.append(th);
-    });
-    thead.append(labels); table.append(thead);
-    const body = element("tbody");
-    matrix.forEach((rowValues, row) => {
-      const tr = element("tr", row % 4 === 3 && row !== 15 ? "strategy-end" : "");
-      const th = element("th", "row-label", rows[row]); th.scope = "row"; tr.append(th);
-      rowValues.forEach((value, col) => {
-        const td = element("td", col === 15 ? "group-end" : "");
-        const missing = value === null || !Number.isFinite(value), heldout = row % 4 === 3 && col >= 16;
-        const button = element("button", [missing ? "missing" : "", heldout ? "heldout" : ""].filter(Boolean).join(" "), missing ? "—" : format(value, mode === "raw" ? 1 : 2));
-        button.type = "button"; button.tabIndex = row === 0 && col === 0 ? 0 : -1;
-        button.dataset.row = row; button.dataset.col = col;
-        const se = errors ? errors[row][col] : null;
-        const detail = `${rows[row]} × ${columns[col]} · ${mode === "raw" ? t("原始回报", "Raw return") : t("归一化回报", "Normalized return")}: ${missing ? t("未测或无效", "Not measured or invalid") : format(value, 4)}${Number.isFinite(se) ? ` · SE ${format(se, 4)}` : ""}${heldout ? t(" · 共享伙伴未见 V4", " · V4 unseen by shared partners") : ""}`;
-        button.setAttribute("aria-label", detail); button.title = detail;
-        applyColor(button, value, maximum);
-        const inspect = () => { text(byId("cell-detail"), detail); };
-        button.addEventListener("focus", () => {
-          const previous = table.querySelector('button[tabindex="0"]');
-          if (previous && previous !== button) previous.tabIndex = -1;
-          button.tabIndex = 0; inspect();
-        });
-        button.addEventListener("mouseenter", inspect); button.addEventListener("click", inspect);
-        td.append(button); tr.append(td);
-      });
-      body.append(tr);
-    });
-    table.append(body);
-    table.addEventListener("keydown", (event) => {
-      const button = event.target.closest("button[data-row]"); if (!button) return;
-      const offsets = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0] };
-      if (!offsets[event.key]) return;
-      event.preventDefault();
-      const [dr, dc] = offsets[event.key]; const row = Math.max(0, Math.min(15, +button.dataset.row + dr)), col = Math.max(0, Math.min(19, +button.dataset.col + dc));
-      const next = table.querySelector(`button[data-row="${row}"][data-col="${col}"]`);
-      button.tabIndex = -1; next.tabIndex = 0; next.focus();
-    });
-    byId("crossplay").replaceChildren(table);
-    text(byId("color-low"), "0"); text(byId("color-high"), format(maximum, mode === "raw" ? 0 : 1));
-    text(byId("exp1-count"), `${values.length} / 320 ${t("格已填充", "cells populated")}`);
-    const seeds = exp.seeds || [];
-    let meta = seeds.length ? `${t("训练种子", "Training seeds")}: ${seeds.join(", ")}${seeds.length === 1 ? t(" · 单种子预实验", " · Single-seed pilot") : ""}` : t("首轮计划：1 个种子；尚未导入测量值。", "First planned run: one seed. No measurements imported.");
-    if (metadata.eval_episodes !== undefined) meta += ` · ${metadata.eval_episodes} ${t("回合／配对", "episodes / pair")}`;
-    if (Number.isFinite(metadata.requested_steps_per_partner)) meta += ` · ${t("每伙伴计划训练", "Requested training per partner")}: ${format(metadata.requested_steps_per_partner, 0)} ${t("步", "steps")}`;
-    const validSeedList = (value) => Array.isArray(value) && value.every((seed) => typeof seed === "string" || (typeof seed === "number" && Number.isInteger(seed))) && new Set(value).size === value.length;
-    for (const [key, zh, en] of [["tuning_seeds", "调参种子", "Tuning seeds"], ["independent_replication_seeds", "独立复核种子", "Independent replication seeds"]]) {
-      if (validSeedList(metadata[key])) meta += ` · ${t(zh, en)}: ${metadata[key].length ? metadata[key].join(", ") : t("无", "None")}`;
-    }
-    const errorUnit = metadata.standard_error_unit;
-    if (typeof errorUnit === "string" && errorUnit.trim()) {
-      const trainingSeedUnits = ["training_seed", "training_seeds", "across_training_seeds", "across training-seed means; ddof=1; null for one seed"];
-      meta += ` · ${t("标准误口径", "SE unit")}: ${trainingSeedUnits.includes(errorUnit) ? t("按训练种子计算（种子均值的样本标准差／√种子数；单种子不估计）", "Across training seeds (sample SD of seed means / √seed count; unavailable for one seed)") : errorUnit}`;
-    }
-    const stable = metadata.empirically_stable_partners, totalPartners = seeds.length * 20;
-    if (totalPartners && Number.isInteger(stable) && stable >= 0 && stable <= totalPartners) meta += ` · ${t("达到预设稳定性标准的伙伴", "Partners meeting empirical stability criteria")}: ${stable} / ${totalPartners}`;
-    text(byId("exp1-meta"), meta);
-    const cautions = [];
-    if (metadata.smoke === true) cautions.push(t("流程测试：这些数值只用于检查训练与评测是否跑通，不能作为动机验证结果。", "Smoke test: these values check the training and evaluation pipeline only; they are not evidence for the motivation claims."));
-    if (metadata.convergence_validated === false) cautions.push(metadata.empirical_stability === false
-      ? t("整体收敛检验未通过：部分伙伴未达到预设经验稳定性门槛，不能把完整矩阵视作最佳响应已有效。", "The overall convergence check did not pass: some partners did not meet the predefined empirical stability criteria. A complete matrix does not establish valid best responses.")
-      : t("尚未验证收敛：矩阵完整不代表伙伴已收敛或达到最佳响应。", "Convergence has not been validated: a complete matrix does not establish converged partners or best responses."));
-    byId("exp1-caution").hidden = cautions.length === 0;
-    text(byId("exp1-caution"), cautions.join(" "));
-    if (!values.length) text(byId("cell-detail"), t("等待实测矩阵；灰紫色斜线表示缺失，并非零回报。", "Awaiting a measured matrix. Hatched cells indicate missing values, not zero returns."));
-    else text(byId("cell-detail"), t("选择格子或使用方向键查看对应回报。", "Select a cell or use the arrow keys to inspect its value."));
-    updateStatus("exp1-status", exp);
-    if (metadata.smoke === true) { text(byId("exp1-status"), t("流程测试数据", "Smoke-test data")); byId("exp1-status").dataset.status = "validating"; }
-    finding("exp1-finding", exp);
+    const scale = commonScale(data.crossplay);
+    replace("crossplay-panels", ...METHODS.map(name => renderMatrix(name, data.crossplay[name], 8, scale, false)));
   }
-  function svgElement(tag, attributes, content) {
-    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    Object.entries(attributes).forEach(([key, value]) => node.setAttribute(key, value));
-    if (content !== undefined) node.textContent = content;
-    return node;
-  }
-  function metricPanel(title, metric) {
-    const panel = element("div", "metric-panel"); panel.append(element("h4", "", title));
-    const unit = localized(metric && metric.unit) || t("尺度待记录", "Scale not yet recorded");
-    panel.append(element("p", "small", unit));
-    const groups = [metric && metric.same_strategy, metric && metric.different_strategy];
-    const names = [t("同策略／不同做法", "Same strategy / new variant"), t("不同策略／同做法", "New strategy / same variant")];
-    if (!groups.some((g) => g && Number.isFinite(g.mean))) {
-      const empty = element("div", "metric-empty"); empty.append(element("strong", "", "—"), element("span", "", t("等待逐对评测结果", "Awaiting pairwise measurements")), element("span", "small", t("每组 24 对队友", "24 teammate pairs per group"))); panel.append(empty); return panel;
-    }
-    const values = groups.flatMap((g) => g && Number.isFinite(g.mean) ? [g.mean, ...(g.ci95 || [])] : []);
-    const minimum = Math.min(0, ...values), maximum = Math.max(0.01, ...values), extent = maximum - minimum;
-    const y = (v) => 145 - (v - minimum) / extent * 112;
-    const svg = svgElement("svg", { viewBox: "0 0 420 190", role: "img", "aria-label": title });
-    svg.append(svgElement("line", { x1: 42, x2: 410, y1: y(0), y2: y(0), stroke: "#cfc2da" }));
-    for (const v of [minimum, maximum]) svg.append(svgElement("text", { x: 36, y: y(v) + 4, "text-anchor": "end", fill: "#796c83", "font-size": "11" }, format(v)));
-    groups.forEach((group, index) => {
-      const x = index ? 290 : 130;
-      if (group && Number.isFinite(group.mean)) {
-        svg.append(svgElement("rect", { x: x - 36, y: Math.min(y(group.mean), y(0)), width: 72, height: Math.max(1, Math.abs(y(group.mean) - y(0))), fill: index ? "#563284" : "#bca0d3", rx: 3 }));
-        if (group.ci95) {
-          const [low, high] = group.ci95;
-          svg.append(svgElement("line", { x1: x, x2: x, y1: y(low), y2: y(high), stroke: "#292139", "stroke-width": 1.5 }));
-          for (const bound of [low, high]) svg.append(svgElement("line", { x1: x - 6, x2: x + 6, y1: y(bound), y2: y(bound), stroke: "#292139" }));
-        }
-        svg.append(svgElement("text", { x, y: Math.max(14, y(Math.max(group.mean, ...(group.ci95 || [group.mean]))) - 8), "text-anchor": "middle", fill: "#3e245e", "font-size": 13 }, format(group.mean)));
-      } else svg.append(svgElement("text", { x, y: 90, "text-anchor": "middle", fill: "#796c83" }, "—"));
-      const parts = names[index].split(lang === "zh" ? "／" : " / ");
-      parts.forEach((part, line) => svg.append(svgElement("text", { x, y: 165 + 14 * line, "text-anchor": "middle", fill: "#62546e", "font-size": 11 }, part)));
-    });
-    panel.append(svg, element("p", "small", t("误差线仅在数据提供 95% 区间时显示。", "Error bars appear only when 95% intervals are supplied.")));
-    return panel;
-  }
-  function renderMetrics() {
-    const exp = data && data.experiment2 || {}, metrics = exp.metrics || {};
-    byId("metric-comparison").replaceChildren(metricPanel(t("轨迹距离", "Trajectory distance"), metrics.trajectory_distance), metricPanel(t("共享伙伴的应对损失", "Shared-partner response loss"), metrics.response_loss));
-    updateStatus("exp2-status", exp); finding("exp2-finding", exp);
-  }
-  function renderPopulations() {
-    const exp = data && data.experiment3 || {}, conditions = exp.conditions || [];
+  function renderStatistics() {
     const definitions = [
-      ["trajectory", t("(a) 轨迹式", "(a) Trajectory-style"), "S1 × V1–V3", 3],
-      ["strategy", t("(b) 策略式", "(b) Strategy-style"), "S1–S3 × V1", 3],
-      ["union", t("(c) 并列合并", "(c) Flat union"), t("(a) ∪ (b)，去重", "(a) ∪ (b), deduplicated"), 5],
-      ["nested", t("(d) 嵌套", "(d) Nested"), "S1–S3 × V1–V3", 9]
+      ["strategy_count", t("应对策略组数", "Response groups"), t("单位：组 · 0–8", "Unit: groups · 0–8"), 8],
+      ["members_per_group", t("每个应对组的成员数", "Members per response group"), t("单位：人 / 组 · 做法覆盖代理", "Unit: members/group · Execution-coverage proxy"), 8],
+      ["partner_specific_fraction", t("特殊约定候选比例", "Special-convention candidate fraction"), t("单位：百分比 · 0–100%", "Unit: percent · 0–100%"), 1]
     ];
-    const maximum = Math.max(1, ...conditions.flatMap((condition) => (condition.raw_returns || []).flat()).filter(Number.isFinite));
-    const cards = definitions.map(([id, title, composition, count]) => {
-      const result = conditions.find((c) => c.id === id) || {}, matrix = result.raw_returns || emptyMatrix(4, 4);
-      const card = element("div", "population-card"); card.append(element("h4", "", title), element("p", "composition", `${composition} · ${count} ${t("个队友", "teammates")}`));
-      const table = element("table", "mini-matrix"); table.setAttribute("aria-label", `${title} · ${t("原始回报", "raw return")}`);
-      const head = element("tr"); head.append(element("th", "", "")); for (let v = 1; v <= 4; v++) head.append(element("th", "", `V${v}`)); table.append(head);
-      matrix.forEach((values, row) => {
-        const tr = element("tr"); const th = element("th", "", `S${row + 1}`); th.scope = "row"; tr.append(th);
-        values.forEach((value, col) => {
-          const missing = value === null || !Number.isFinite(value);
-          const td = element("td", `${missing ? "missing " : ""}${row === 3 || col === 3 ? "heldout" : ""}`, missing ? "—" : format(value, 1));
-          td.title = `S${row + 1}V${col + 1}: ${missing ? t("未测或无效", "Not measured or invalid") : format(value, 4)}`; applyColor(td, value, maximum); tr.append(td);
-        }); table.append(tr);
+    const cards = definitions.map(([key, title, unit, max]) => {
+      const card = append(node("article", "chart-card"), node("h4", "", title), node("p", "stat-unit", unit));
+      METHODS.forEach(name => {
+        const value = data.statistics[name][key];
+        const label = value === null ? "—" : key === "partner_specific_fraction" ? number(value * 100, 1) + "%" : number(value, 2);
+        const track = node("div", "bar-track" + (value === null ? " unmeasured-track" : ""));
+        if (value !== null) {
+          const fill = node("div", "bar-fill");
+          fill.style.width = (value / max * 100) + "%";
+          fill.style.backgroundColor = name === "trajedi" ? "#b095c6" : "#65408b";
+          track.appendChild(fill);
+        }
+        append(card, append(node("div", "stat-row"), node("span", "", methodName(name)), track, node("strong", "", label)));
       });
-      card.append(table);
-      const metrics = element("div", "mini-metrics");
-      for (const [key, label] of [["coverage", t("策略覆盖率", "Strategy coverage")], ["robustness", t("执行稳健度", "Execution robustness")]]) {
-        const row = element("div"); row.append(element("span", "", label), element("b", "", Number.isFinite(result[key]) ? `${format(result[key] * 100, 1)}%` : "—")); metrics.append(row);
-      }
-      card.append(metrics); return card;
+      append(card, node("p", "chart-caption", t("缺失值显示为 —，不参与比较。", "Missing values are shown as — and excluded from comparisons.")));
+      METHODS.forEach(name => {
+        if (data.statistics[name].source) append(card, node("p", "chart-caption source-path", methodName(name) + t(" 来源：", " source: ") + data.statistics[name].source));
+      });
+      return card;
     });
-    byId("population-results").replaceChildren(...cards); updateStatus("exp3-status", exp); finding("exp3-finding", exp);
+    replace("strategy-statistics", ...cards);
   }
-  function renderProvenance() {
-    const parts = [];
-    if (data && data.source) parts.push(`${t("来源", "Source")}: ${data.source}`);
-    if (data && data.updated_at) parts.push(`${t("更新时间", "Updated")}: ${data.updated_at}`);
-    const metadata = data && data.experiment1 && data.experiment1.metadata;
-    if (metadata && metadata.run_dir) parts.push(`${t("运行目录", "Run directory")}: ${metadata.run_dir}`);
-    text(byId("data-provenance"), parts.join(" · ") || t("尚未导入结果。当前页面是待填充的实验汇报骨架。", "No results imported. This page is a report scaffold awaiting measured evidence."));
+  function renderEgos() {
+    const scale = commonScale(data.ego);
+    replace("ego-panels", ...EGOS.map(name => renderMatrix(name, data.ego[name], 4, scale, true)));
+    const rows = EGOS.map(name => {
+      const counts = data.ego[name].failures;
+      const measured = FAILURE_KEYS.every(key => counts[key] !== null);
+      const track = node("div", "bar-track" + (measured ? "" : " unmeasured-track"));
+      const row = node("div", "failure-row");
+      const labels = [t("策略覆盖不足", "Strategy uncovered"), t("执行不稳健", "Execution brittle"), t("未分类", "Unclassified")];
+      if (measured) {
+        FAILURE_KEYS.forEach((key, i) => {
+          const segment = node("div", "failure-segment " + ["coverage", "execution", "unclassified"][i]);
+          segment.style.width = (counts[key] / 16 * 100) + "%";
+          segment.title = labels[i] + ": " + counts[key];
+          if (counts[key] > 0) segment.textContent = counts[key];
+          track.appendChild(segment);
+        });
+      }
+      append(row, node("span", "", methodName(name)), track, node("span", "", measured ? FAILURE_KEYS.reduce((sum, key) => sum + counts[key], 0) + "/16" : "—"));
+      row.setAttribute("aria-label", methodName(name) + ": " + (measured ? FAILURE_KEYS.map((key, i) => labels[i] + " " + counts[key]).join("; ") : t("尚未归因，不代表零次失败", "Not classified; not zero failures")));
+      return row;
+    });
+    const legend = node("div", "legend failure-legend");
+    [["#65408b", t("策略覆盖不足", "Strategy uncovered")], ["#a888c1", t("执行不稳健", "Execution brittle")], ["#ded3e8", t("未分类", "Unclassified")]].forEach(([c, label]) => {
+      const swatch = node("span", "legend-swatch"); swatch.style.backgroundColor = c;
+      append(legend, swatch, node("span", "", label));
+    });
+    replace("failure-bars", ...rows, legend, node("p", "chart-caption", t("分母为 16 个脚本测试格。空白条表示尚未归因；已归因条中未填色部分不自动记为成功。", "The denominator is 16 scripted test cells. Empty tracks are unclassified; unused space in measured tracks is not automatically counted as success.")));
+  }
+  function renderImportStatus() {
+    const target = $("import-status");
+    if (!target) return;
+    target.classList.toggle("error", Boolean(importMessage && importMessage.error));
+    if (!importMessage) target.textContent = t("仅接受官方复现 v2 数据；旧受控实验与自实现格式不兼容。", "Accepts official-reproduction v2 data only; legacy controlled and custom-implementation formats are incompatible.");
+    else if (importMessage.error) target.textContent = t("导入失败：", "Import failed: ") + importMessage.error;
+    else if (importMessage.kind === "import") target.textContent = t("已导入：", "Imported: ") + importedName + t("。数据仅保留在当前页面。", ". Data is held in this page only.");
+    else if (importMessage.kind === "reset") target.textContent = t("已恢复随页结果。", "Bundled results restored.");
+    else target.textContent = t("已下载空白模板；请按实际评测结果填写图表数据。", "Blank template downloaded; fill figure data from actual evaluations.");
+  }
+  function translateStatic() {
+    document.querySelectorAll("[data-en]").forEach(el => {
+      if (!el.hasAttribute("data-zh")) el.setAttribute("data-zh", el.textContent);
+      el.textContent = el.getAttribute(language === "en" ? "data-en" : "data-zh");
+    });
+    document.querySelectorAll("[data-aria-en]").forEach(el => {
+      if (!el.hasAttribute("data-aria-zh")) el.setAttribute("data-aria-zh", el.getAttribute("aria-label") || "");
+      el.setAttribute("aria-label", el.getAttribute(language === "en" ? "data-aria-en" : "data-aria-zh"));
+    });
+    document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
+    document.title = t("NEST · 实验方案", "NEST · Experiment Plan");
+    ["zh", "en"].forEach(lang => {
+      const button = $("lang-" + lang);
+      if (button) {
+        button.classList.toggle("active", lang === language);
+        button.setAttribute("aria-pressed", String(lang === language));
+      }
+    });
   }
   function render() {
-    document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
-    document.title = t("NEST · 动机验证实验", "NEST · Motivation Study");
-    translations.forEach(({ element, zh, en }) => text(element, lang === "zh" ? zh : en));
-    ariaTranslations.forEach(({ element, zh, en }) => element.setAttribute("aria-label", lang === "zh" ? zh : en));
-    byId("lang-zh").setAttribute("aria-pressed", String(lang === "zh")); byId("lang-en").setAttribute("aria-pressed", String(lang === "en"));
-    byId("mode-raw").setAttribute("aria-pressed", String(mode === "raw")); byId("mode-normalized").setAttribute("aria-pressed", String(mode === "normalized"));
-    renderGrid(); renderCrossplay(); renderMetrics(); renderPopulations(); renderProvenance();
+    translateStatic();
+    renderCrossplay(); renderStatistics(); renderEgos(); renderImportStatus();
   }
-  for (const choice of ["zh", "en"]) byId(`lang-${choice}`).addEventListener("click", () => {
-    lang = choice; try { localStorage.setItem("nest-report-language", lang); } catch (_) { /* local persistence optional */ } render();
-    if (byId("import-status").textContent && !byId("import-status").classList.contains("error")) text(byId("import-status"), t("显示语言已切换；测量数据保持不变。", "Display language changed; measurements are unchanged."));
-  });
-  for (const choice of ["raw", "normalized"]) byId(`mode-${choice}`).addEventListener("click", () => { mode = choice; render(); });
-  byId("choose-results").addEventListener("click", () => byId("import-results").click());
-  byId("import-results").addEventListener("change", async (event) => {
-    const file = event.target.files && event.target.files[0]; if (!file) return;
+  function blankTemplate() {
+    const template = clone(bundled);
+    RUNS.forEach(key => Object.assign(template.runs[key], { status: "planned", completed_seeds: [], actual_steps: null, seconds: null, convergence_verified: false, artifact: null }));
+    Object.assign(template.protocol, { matched_generation_steps: null, paper_alignment_verified: false, diagnostic_panel_calibrated: false, thresholds_registered: false });
+    [template.crossplay, template.ego].forEach(collection => Object.values(collection).forEach(block => {
+      Object.assign(block, { values: null, standard_errors: null, seeds: [], episodes_per_cell: null, source: null });
+      if (block.failures) FAILURE_KEYS.forEach(key => { block.failures[key] = null; });
+    }));
+    METHODS.forEach(name => Object.keys(template.statistics[name]).forEach(key => { template.statistics[name][key] = null; }));
+    FINDING_KEYS.forEach(key => { template.findings[key] = "pending"; });
+    template.functionality = null;
+    return template;
+  }
+  function setup() {
     try {
-      if (file.size > 10 * 1024 * 1024) throw new Error(t("结果文件超过 10 MiB，请只导入汇总数据。", "Results file exceeds 10 MiB; import summary data only."));
-      const candidate = validateResults(JSON.parse(await file.text()));
-      if (candidate === null) throw new Error(t("导入文件必须是结果对象。", "Imported file must contain a results object."));
-      data = candidate; render(); byId("import-status").classList.remove("error");
-      text(byId("import-status"), t(`已导入 ${file.name}。仅更新当前页面；持久保存请使用导出工具。`, `Imported ${file.name}. This changes the current page only; use the export tool to save the report.`));
+      bundled = clone(validateResults(window.NEST_RESULTS));
+      data = clone(bundled);
     } catch (error) {
-      byId("import-status").classList.add("error"); text(byId("import-status"), `${t("导入失败，保留原数据", "Import failed; previous data retained")}: ${error.message}`);
-    } finally { event.target.value = ""; }
-  });
-  byId("reset-results").addEventListener("click", () => { data = bundledData; render(); byId("import-status").classList.remove("error"); text(byId("import-status"), t("已恢复随页面提供的数据。", "Restored data bundled with this page.")); });
-  render();
-  if (initialError) { byId("import-status").classList.add("error"); text(byId("import-status"), `${t("随页数据无效，已显示空态", "Bundled data invalid; showing empty states")}: ${initialError}`); }
-})(typeof window === "undefined" ? globalThis : window);
+      replace("import-status", node("span", "", "Figure data could not be loaded / 图表数据无法加载：" + error.message));
+      return;
+    }
+    ["zh", "en"].forEach(lang => $("lang-" + lang).addEventListener("click", () => { language = lang; render(); }));
+    $("import-results").addEventListener("change", async event => {
+      const file = event.target.files[0];
+      if (!file) return;
+      try {
+        assert(file.size <= 10 * 1024 * 1024, "Import summary data only: input exceeds 10 MiB");
+        const next = validateResults(JSON.parse(await file.text()));
+        data = clone(next);
+        importedName = file.name;
+        importMessage = { kind: "import" };
+        render();
+      } catch (error) {
+        importMessage = { error: error.message };
+        renderImportStatus();
+      } finally { event.target.value = ""; }
+    });
+    $("reset-results").addEventListener("click", () => {
+      data = clone(bundled); importedName = null; importMessage = { kind: "reset" }; render();
+    });
+    $("download-template").addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify(blankTemplate(), null, 2) + "\n"], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = node("a"); link.href = url; link.download = "nest-official-results.template.json";
+      document.body.appendChild(link); link.click(); link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      importMessage = { kind: "download" }; renderImportStatus();
+    });
+    render();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", setup, { once: true });
+  else setup();
+})();

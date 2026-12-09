@@ -2,7 +2,7 @@
 
 本仓库用于复现论文 *Fast Teammate Adaptation in the Presence of Sudden Policy Change*。
 
-NEST 的受控动机实验另见 [实验一运行说明](nest_motivation/README.md)、[实验方案](docs/nest-motivation-plan.md)和[中英双语 HTML 汇报骨架](reports/nest-motivation/index.html)。
+NEST 当前实验以 [官方复现总计划](docs/nest-official-motivation-plan.md)为准；[紫色中英双语 HTML](reports/nest-motivation/index.html)提供实验方案大纲、目录与待填结果图位，仅保留 JaxAHT 复现路线，不展示项目进度。具体运行记录另见 [BRDiv 功能检查](docs/brdiv-functionality.md)。
 
 真实方法的 Counter Circuit 实验使用独立 Python 3.11 环境，参见 [JaxAHT 官方实现与小规模全流程验证](docs/jaxaht-official.md)，包含 BRDiv、TrajeDi 八人队友库及统一 PPO 的三个 ego 条件。
 
