@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.gpu2_monitor import run_monitored, snapshot
 
 
-def initialize_gpu():
+def initialize_gpu(*, allow_host_callbacks=False):
     expected = os.environ.get("FASTAP_MONITORED_GPU_UUID")
     if not expected or os.environ.get("CUDA_VISIBLE_DEVICES") != expected:
         raise RuntimeError("Use this script's monitored parent launcher")
@@ -25,7 +25,9 @@ def initialize_gpu():
     os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
     os.environ.pop("XLA_PYTHON_CLIENT_MEM_FRACTION", None)
     os.environ["XLA_CLIENT_MEM_FRACTION"] = str(fraction)
-    os.environ["JAX_PLATFORMS"] = "cuda"
+    # Official JaxAHT PPO prints progress via jax.debug.callback. Its host
+    # callback needs a CPU backend; CUDA remains first and the default device.
+    os.environ["JAX_PLATFORMS"] = "cuda,cpu" if allow_host_callbacks else "cuda"
     import jax
     if jax.default_backend() != "gpu" or len(jax.devices()) != 1:
         raise RuntimeError("Expected physical GPU 2 as the only JAX device")

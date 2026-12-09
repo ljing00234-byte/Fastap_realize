@@ -6,6 +6,7 @@ envs/
 .conda/
 third_party/epymarl/
 third_party/JaxMARL/
+third_party/JaxAHT/
 tmp/
 .tmp/
 __pycache__/

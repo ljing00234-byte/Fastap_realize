@@ -4,6 +4,8 @@
 
 NEST 的受控动机实验另见 [实验一运行说明](nest_motivation/README.md)、[实验方案](docs/nest-motivation-plan.md)和[中英双语 HTML 汇报骨架](reports/nest-motivation/index.html)。
 
+真实方法的 Counter Circuit 实验使用独立 Python 3.11 环境，参见 [JaxAHT 官方实现与小规模全流程验证](docs/jaxaht-official.md)，包含 BRDiv、TrajeDi 八人队友库及统一 PPO 的三个 ego 条件。
+
 ## Fastap 的 agent 与训练方法
 
 Fastap 在 LBF、PP、CN 中训练两个可控角色（ego），让它们根据各自的局部观测和动作历史推断当前队友的行为。训练器接收 agent 和带簇编号的完整回合，负责经验回放上的价值学习和上下文学习。执行时只需加载两个角色的局部策略。[原论文 §4](https://proceedings.mlr.press/v216/zhang23a/zhang23a.pdf#page=4) · [agent](fastap_agents/fastap.py) · [训练器](fastap_methods/fastap_learner.py)

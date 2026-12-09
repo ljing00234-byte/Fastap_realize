@@ -1,10 +1,60 @@
+import os
+import sys
+from types import ModuleType
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts import gpu2_monitor as monitor
+from scripts import run_nest_experiment1 as nest_launcher
+
+
+class GPUBackendSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.fake_jax = ModuleType("jax")
+        self.fake_jax.default_backend = Mock(return_value="gpu")
+        self.fake_jax.devices = Mock(return_value=[object()])
+        self.state = {"total_mib": 97887}
+        patches = (
+            patch.dict(sys.modules, {"jax": self.fake_jax}),
+            patch.dict(os.environ, {
+                "FASTAP_MONITORED_GPU_UUID": "GPU-test-physical-2",
+                "CUDA_VISIBLE_DEVICES": "GPU-test-physical-2",
+                "FASTAP_EXPECTED_PEAK_MIB": "8192",
+            }),
+            patch.object(nest_launcher, "snapshot", return_value=self.state),
+        )
+        for active_patch in patches:
+            active_patch.start()
+            self.addCleanup(active_patch.stop)
+
+    def test_default_launcher_only_enables_cuda(self):
+        jax, state = nest_launcher.initialize_gpu()
+        self.assertIs(jax, self.fake_jax)
+        self.assertIs(state, self.state)
+        self.assertEqual(os.environ["JAX_PLATFORMS"], "cuda")
+        self.fake_jax.default_backend.assert_called_once_with()
+        self.fake_jax.devices.assert_called_once_with()
+
+    def test_host_callbacks_enable_cpu_but_require_gpu_default(self):
+        jax, _ = nest_launcher.initialize_gpu(allow_host_callbacks=True)
+        self.assertIs(jax, self.fake_jax)
+        self.assertEqual(os.environ["JAX_PLATFORMS"], "cuda,cpu")
+        self.fake_jax.default_backend.assert_called_once_with()
+        self.fake_jax.devices.assert_called_once_with()
+
+    def test_host_callbacks_do_not_allow_cpu_training_fallback(self):
+        self.fake_jax.default_backend.return_value = "cpu"
+        with self.assertRaisesRegex(RuntimeError, "physical GPU 2"):
+            nest_launcher.initialize_gpu(allow_host_callbacks=True)
 
 
 class ProcessOwnershipTests(unittest.TestCase):
+    def test_jaxaht_reserves_peak_before_full_allocation(self):
+        script = str(monitor.ROOT / "scripts/run_jaxaht.py").encode()
+        cmdline = b"\0".join([b"python", script, b"--worker", b"--expected-peak-mib", b"8192"])
+        with patch.object(monitor.Path, "read_bytes", return_value=cmdline):
+            self.assertEqual(monitor.pending_allocations({41: 512}), 7680)
+
     def test_brdiv_ego_reserves_peak_before_full_allocation(self):
         script = str(monitor.ROOT / "scripts/run_brdiv_ego.py").encode()
         cmdline = b"\0".join([b"python", script, b"--worker", b"--expected-peak-mib", b"8192"])
