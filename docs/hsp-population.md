@@ -77,3 +77,21 @@ envs/hsp-gpu/bin/python -B scripts/run_hsp_population.py \
 正式任务通过脱离交互终端的后台队列持续运行。训练 worker 绑定监控父进程的生命周期，监控消失则终止该 worker；监控约每 5 秒保存心跳和显存峰值。进程退出并不代表训练完成，只有完整结果和对应模型评估通过后才记入库。
 
 所有代码、环境、缓存、模型和输出均在项目目录内。Git 仅同步代码、配置、依赖清单和说明；模型、数据、缓存和训练输出不提交。
+
+## 2026-12-09 的执行优化修订
+
+本队列在完成 7 组后采用了经过固定检查点验证的两步采样循环展开。网络、奖励、并行环境数、PPO、训练步数和共享预算均未改变。实测收益约 1–3%；验证范围和未采用的其他方案见 [训练速度核查](hsp-speed.md)。
+
+原源码快照保留；实际启用的修订是 `outputs/hsp_population_20261209/source_revisions/rollout_unroll2_20261209.json`。后续恢复须使用带修订校验的入口，不能覆盖原快照来绕过检查：
+
+```bash
+source scripts/hsp-env.sh
+# 仅在已有队列已退出、并核对停止原因后恢复；队列锁仍拒绝重复启动。
+envs/hsp-gpu/bin/python -B scripts/run_hsp_population_revision.py \
+  outputs/hsp_population_20261209 \
+  --config configs/hsp_population_counter_circuit.json \
+  --revision outputs/hsp_population_20261209/source_revisions/rollout_unroll2_20261209.json \
+  --retry-failed
+```
+
+修订入口核对原协议和快照、新旧源码哈希及已通过的实测证据。已完成候选只复验，不重训；新的训练/评估尝试记录具体修订来源。

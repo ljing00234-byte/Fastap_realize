@@ -301,7 +301,7 @@ class S1Trainer:
         (key, env_state, obs, flip, task_acc, training_acc), trajectory = jax.lax.scan(
             step, (state.rng, state.env_state, state.observations, state.role_flip,
                    state.episode_task_returns, state.episode_training_returns), None,
-            length=config.rollout_length)
+            length=config.rollout_length, unroll=2)
         following = state.replace(rng=key, env_state=env_state, observations=obs,
                                   role_flip=flip, episode_task_returns=task_acc,
                                   episode_training_returns=training_acc)

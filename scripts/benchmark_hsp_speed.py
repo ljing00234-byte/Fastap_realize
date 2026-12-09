@@ -34,6 +34,9 @@ def source_hashes():
     paths = sorted((ROOT / "hsp_gpu").glob("*.py")) + [
         Path(__file__), ROOT / "scripts/gpu2_monitor.py",
         ROOT / "scripts/run_nest_experiment1.py", ROOT / "requirements-hsp-gpu-env-lock.txt"]
+    variants = ROOT / "scripts/hsp_speed_variants.py"
+    if variants.exists():
+        paths.append(variants)
     return {str(path.relative_to(ROOT)): file_sha(path) for path in paths}
 
 
@@ -66,6 +69,9 @@ def benchmark(args):
     compile_options = xla_client.CompileOptions()
     metadata = {
         "purpose": "bounded_speed_and_bitwise_equivalence_check",
+        "execution_variant": args.variant,
+        "save_states": args.save_states,
+        "compare_states": str(args.compare_states) if args.compare_states else None,
         "checkpoint": str(args.checkpoint), "checkpoint_sha256": checkpoint_sha,
         "checkpoint_metadata_sha256": file_sha(checkpoint_metadata_path),
         "configuration": configuration, "source_files_sha256": sources,
@@ -106,7 +112,11 @@ def benchmark(args):
         config = PPOConfig(**configuration["ppo"])
         config.validate()
         weights = jnp.asarray(configuration["hidden_weights"], jnp.float32)
-        trainer = S1Trainer(agent, environment, config, weights)
+        if args.variant == "original":
+            trainer = S1Trainer(agent, environment, config, weights)
+        else:
+            from scripts.hsp_speed_variants import build_trainer
+            trainer = build_trainer(agent, environment, config, weights, args.variant)
         state = load_checkpoint(args.checkpoint, trainer.initialize(jax.random.PRNGKey(configuration["seed"])),
                                 configuration)
         jax.block_until_ready(state)
@@ -130,6 +140,31 @@ def benchmark(args):
             jax.block_until_ready((state, metrics))
             seconds = time.monotonic() - before
             row = {"measured_update": index + 1, "update_seconds": seconds, **audit(state, metrics)}
+            if args.save_states or args.compare_states:
+                from flax import serialization
+                host = jax.device_get((state, metrics))
+                state_name = f"update_{index + 1:04d}.msgpack"
+                if args.save_states:
+                    destination = args.run_dir / "states" / state_name
+                    destination.parent.mkdir(exist_ok=True)
+                    destination.write_bytes(serialization.to_bytes(host))
+                if args.compare_states:
+                    reference = serialization.from_bytes(host, (args.compare_states / "states" / state_name).read_bytes())
+                    diffs = []
+                    integers_equal = True
+                    close = True
+                    for left, right in zip(jax.tree.leaves(host), jax.tree.leaves(reference)):
+                        left, right = np.asarray(left), np.asarray(right)
+                        if left.dtype.kind in "biu":
+                            integers_equal &= np.array_equal(left, right)
+                        else:
+                            diffs.append(float(np.max(np.abs(left - right), initial=0)))
+                            close &= np.allclose(left, right, rtol=1e-6, atol=1e-6)
+                    row["reference_comparison"] = {
+                        "integer_state_exact": bool(integers_equal),
+                        "floating_state_allclose_1e_6": bool(close),
+                        "max_absolute_error": max(diffs, default=0),
+                    }
             if index == 0 and any(row[key] != warmup_audit[key] for key in
                                   ("state_sha256", "parameters_sha256", "metrics_sha256")):
                 raise AssertionError("Warmup and first measured update are not bitwise deterministic")
@@ -165,6 +200,9 @@ def main():
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--updates", type=int, default=20)
+    parser.add_argument("--variant", choices=("original", "rollout_unroll2", "rollout_unroll4", "deferred_critic"), default="original")
+    parser.add_argument("--save-states", action="store_true", help="Save diagnostic states only; never resume formal training from these")
+    parser.add_argument("--compare-states", type=Path, help="Compare against matching diagnostic states from another benchmark")
     parser.add_argument("--expected-peak-mib", type=int, default=1536)
     parser.add_argument("--allocator-overhead-mib", type=int, choices=(768, 1024), default=768)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
@@ -174,6 +212,15 @@ def main():
         raise ValueError("Benchmark outputs and input checkpoint must remain in project outputs/")
     if not args.checkpoint.is_file() or not Path(str(args.checkpoint) + ".json").is_file():
         raise ValueError("An existing checkpoint and its metadata are required")
+    if args.compare_states:
+        args.compare_states = args.compare_states.resolve()
+        if ROOT / "outputs" not in args.compare_states.parents:
+            raise ValueError("Reference states must remain in project outputs/")
+        reference = json.loads((args.compare_states / "result.json").read_text())
+        if (reference.get("status") != "complete" or not reference.get("save_states") or
+                reference.get("measured_updates") != args.updates or
+                reference.get("checkpoint_sha256") != file_sha(args.checkpoint)):
+            raise ValueError("Reference benchmark does not match the checkpoint or update count")
     if not 1 <= args.updates <= 100:
         raise ValueError("Use 1..100 updates for bounded speed checks")
     if os.environ.get("FASTAP_ROOT") != str(ROOT):
@@ -184,7 +231,11 @@ def main():
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         command = [str(Path(__file__).resolve()), str(args.run_dir), "--checkpoint", str(args.checkpoint),
                    "--updates", str(args.updates), "--expected-peak-mib", str(args.expected_peak_mib),
-                   "--allocator-overhead-mib", str(args.allocator_overhead_mib), "--worker"]
+                   "--allocator-overhead-mib", str(args.allocator_overhead_mib), "--variant", args.variant, "--worker"]
+        if args.save_states:
+            command.append("--save-states")
+        if args.compare_states:
+            command.extend(("--compare-states", str(args.compare_states)))
         try:
             run_monitored(args.run_dir / "launches" / stamp, command, args.expected_peak_mib,
                           python=ROOT / "envs/hsp-gpu/bin/python")
