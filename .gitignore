@@ -7,6 +7,7 @@ envs/
 third_party/epymarl/
 third_party/JaxMARL/
 third_party/JaxAHT/
+third_party/HSP/
 tmp/
 .tmp/
 __pycache__/
