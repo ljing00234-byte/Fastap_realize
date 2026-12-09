@@ -111,13 +111,15 @@ def pending_allocations(processes):
     lbf_switch_script = str(ROOT / "scripts/evaluate_lbf_ego_switch.py").encode()
     nest_script = str(ROOT / "scripts/run_nest_experiment1.py").encode()
     brdiv_script = str(ROOT / "scripts/run_brdiv_pilot.py").encode()
+    brdiv_ego_script = str(ROOT / "scripts/run_brdiv_ego.py").encode()
     for pid, used in processes.items():
         try:
             args = (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\0")
         except FileNotFoundError:
             continue
         if any(script in args for script in (baseline_script, fastap_script, cooperation_script, pool_ego_script,
-                                             shared_pool_ego_script, lbf_switch_script, nest_script, brdiv_script)):
+                                             shared_pool_ego_script, lbf_switch_script, nest_script, brdiv_script,
+                                             brdiv_ego_script)):
             flag = b"--expected-peak-mib"
             peak = int(args[args.index(flag) + 1]) if flag in args else BASELINE_PEAK
         elif smoke_script in args or pp_switch_script in args or cn_switch_script in args:

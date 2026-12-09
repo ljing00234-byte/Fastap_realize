@@ -5,6 +5,12 @@ from scripts import gpu2_monitor as monitor
 
 
 class ProcessOwnershipTests(unittest.TestCase):
+    def test_brdiv_ego_reserves_peak_before_full_allocation(self):
+        script = str(monitor.ROOT / "scripts/run_brdiv_ego.py").encode()
+        cmdline = b"\0".join([b"python", script, b"--worker", b"--expected-peak-mib", b"8192"])
+        with patch.object(monitor.Path, "read_bytes", return_value=cmdline):
+            self.assertEqual(monitor.pending_allocations({41: 512}), 7680)
+
     def test_brdiv_reserves_peak_while_jax_is_initializing(self):
         script = str(monitor.ROOT / "scripts/run_brdiv_pilot.py").encode()
         cmdline = b"\0".join([b"python", script, b"--worker", b"--expected-peak-mib", b"8192"])
