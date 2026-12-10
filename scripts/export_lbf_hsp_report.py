@@ -91,6 +91,8 @@ def compact_evaluation(data):
             "episodes_per_condition", "evaluation_policy", "action_mask_used", "reward", "matching",
             "all_numerical_arrays_on_gpu", "evaluation_uses_reloaded_exports",
             "checkpoint_reload_exact", "parameter_changed", "training_elapsed_seconds",
+            "initial_environment_steps", "new_environment_steps", "requested_target_environment_steps",
+            "training_elapsed_seconds_scope",
             "convergence_claim", "official_lbf_reproduction")
     result = {key: data[key] for key in keys if key in data}
     result["conditions"] = {
@@ -179,6 +181,16 @@ def build(run_dir=DEFAULT_RUN, output=DEFAULT_OUTPUT):
     config = protocol.get("config", {})
     env, ppo, reward, agent_cfg = (config.get(key, {}) for key in ("environment", "ppo", "reward", "agent"))
     initial, final = records["evaluation_initial"], records["evaluation_final"]
+    execution = protocol.get("execution", {})
+    initial_steps = runtime.get("initial_environment_steps", final.get("initial_environment_steps"))
+    is_resume = bool(execution.get("resume_from")) or (finite(initial_steps) and initial_steps > 0)
+    requested_steps = execution.get("requested_target_environment_steps",
+        runtime.get("requested_target_environment_steps", config.get("total_environment_steps")))
+    effective_steps = execution.get("effective_target_environment_steps",
+        runtime.get("effective_target_environment_steps"))
+    steps_per_update = ppo.get("num_envs", 0) * ppo.get("rollout_length", 0)
+    if effective_steps is None and finite(requested_steps) and steps_per_update:
+        effective_steps = math.ceil(requested_steps / steps_per_update) * steps_per_update
     metrics = read_metrics(run_dir / "metrics.jsonl", warnings)
     monitor_paths = sorted(run_dir.glob("launches/*/monitor.json"))
     monitors = [read_json(path, warnings) for path in monitor_paths]
@@ -188,9 +200,12 @@ def build(run_dir=DEFAULT_RUN, output=DEFAULT_OUTPUT):
                 ("method", "HSP 方法与接口", "HSP method and interfaces"),
                 ("results", "实验观察", "Observed results"),
                 ("evidence", "证据、局限与后续验证", "Evidence and next validation"))
-    body = '<div class="shell"><div class="top">' + text("单个 candidate 的功能实验", "SINGLE-CANDIDATE FUNCTIONAL EXPERIMENT")
+    body = '<div class="shell"><div class="top">' + text(
+        "单个 candidate 的正式续训" if is_resume else "单个 candidate 的功能实验",
+        "SINGLE-CANDIDATE FORMAL CONTINUATION" if is_resume else "SINGLE-CANDIDATE FUNCTIONAL EXPERIMENT")
     body += '<button id="language" type="button" aria-label="Switch language">English</button></div><header>'
-    body += text("LBF：HSP teammate 生成与合作检查", "LBF: HSP teammate generation and cooperation checks", "h1")
+    body += text("LBF：HSP teammate 正式续训与合作检查" if is_resume else "LBF：HSP teammate 生成与合作检查",
+                 "LBF: HSP teammate continued training and cooperation checks" if is_resume else "LBF: HSP teammate generation and cooperation checks", "h1")
     body += text("以原生 GPU 游戏、独立 agent 和保留 HSP 核心的 training interface，检查一个 candidate 能否与共同训练的 partner 合作采集。所有数值仅来自保存的实验记录。",
                  "Using the native GPU game, independent agents and a training interface that preserves the HSP core, this experiment tests whether one candidate can collect food with its jointly trained partner. All numerical results come from saved experiment records.", "p")
     body += '</header><div class="layout"><nav aria-label="Contents">'
@@ -199,6 +214,9 @@ def build(run_dir=DEFAULT_RUN, output=DEFAULT_OUTPUT):
     body += '</nav><main><section id="scope">' + text(sections[0][1], sections[0][2], "h2")
     body += text("本实验首先验证训练接口和基本合作功能。candidate 指具有 hidden utility 的 biased policy；adaptive partner 指与其共同训练、以 task reward 为目标的另一 policy。两个角色使用独立参数，并在训练回合之间随机交换物理位置。",
                  "This experiment first tests the training interface and basic cooperation. The candidate is the biased policy with hidden utility; its adaptive partner is the jointly trained policy targeting task reward. The roles have separate parameters and exchange physical positions randomly between training episodes.", "p")
+    if is_resume:
+        body += text(f"本次在累计 {integer(initial_steps)} joint environment steps 的 checkpoint 上继续训练同一个 candidate，目标为累计 {integer(requested_steps)} steps。模型参数、optimizer state、ValueNorm、RNG 与环境 state 一并恢复；这不是新的独立 training seed，也不是生成整个 teammate population。",
+                     f"This run continues the same candidate from a checkpoint at {integer(initial_steps)} joint environment steps, targeting {integer(requested_steps)} cumulative steps. Model parameters, optimizer state, ValueNorm, RNG and environment state are restored together. This is neither a new independent training seed nor generation of an entire teammate population.", "p")
     learned = final_cases.get("trained_pair", {})
     if learned and finite(learned.get("successful_episodes")):
         body += text(f"保存的 frozen evaluation 显示：learned pair 在 {integer(learned.get('n_episodes'))} 个 episodes 中完成全部 food 采集 {integer(learned.get('successful_episodes'))} 次，full completion rate 为 {percent(learned.get('success_rate'))}，平均采集 {number(learned.get('mean_food_collected'))}/3 份 food。这是该配对的观察结果，适用范围限定为当前训练 seed、任务和 evaluation protocol。",
@@ -217,10 +235,14 @@ def build(run_dir=DEFAULT_RUN, output=DEFAULT_OUTPUT):
             (("Agent / critic",)*2, (f"MLP hidden_sizes={agent_cfg.get('hidden_sizes', '—')}; input_scale={agent_cfg.get('input_scale', '—')}; critic: own + other observation",)*2),
             (("Sampling / optimization",)*2, (f"num_envs={ppo.get('num_envs', '—')}; rollout={ppo.get('rollout_length', '—')}; epochs={ppo.get('update_epochs', '—')}; minibatches={ppo.get('num_minibatches', '—')}",)*2),
             (("Learning rate / training seed",)*2, (f"actor={ppo.get('learning_rate', '—')}; critic={ppo.get('critic_learning_rate', '—')}; seed={config.get('seed', '—')}",)*2),
-            (("计划训练量", "Planned training budget"), (f"{integer(config.get('total_environment_steps'))} joint environment steps",)*2)]
+            (("计划累计训练量", "Requested cumulative training budget"), (f"{integer(requested_steps)} joint environment steps",)*2),
+            (("完整 update 对应目标", "Target at a complete update boundary"), (f"{integer(effective_steps)} joint environment steps",)*2)]
     body += table((("设置", "Setting"), ("保存的配置", "Saved configuration")), rows)
-    body += text(f"规模边界：官方 Overcooked Counter Circuit 的参考 S1 脚本使用 100 个并行环境，每个 biased/adaptive pair 训练 10,000,000 joint environment steps。本次 LBF 使用 {ppo.get('num_envs', '—')} 个并行环境，计划 {integer(config.get('total_environment_steps'))} steps，服务于首个 candidate 的功能 pilot；这缩小了 rollout batch 与训练预算，没有替换 PPO 更新规则。LBF 没有作者提供的同规模官方结果，因此不能将这一 pilot 称为完整等规模复现。",
-                 f"Scale boundary: the official Overcooked Counter Circuit S1 reference script uses 100 parallel environments and 10,000,000 joint environment steps per biased/adaptive pair. This LBF functional pilot uses {ppo.get('num_envs', '—')} parallel environments and a planned budget of {integer(config.get('total_environment_steps'))} steps. These changes reduce rollout batch size and training budget without replacing the PPO update rule. There is no author-provided official LBF result at this scale, so this pilot is not a full reproduction at matched scale.", "p")
+    body += text(f"规模边界：官方 Overcooked Counter Circuit 的参考 S1 脚本使用 100 个并行环境，每个 biased/adaptive pair 训练 10,000,000 joint environment steps。本次 LBF 使用 {ppo.get('num_envs', '—')} 个并行环境，目标累计 {integer(requested_steps)} steps；rollout batch 因显存约束而缩小，PPO 更新规则保持不变。LBF 没有作者提供的同规模官方结果，因此本次仍属于 task adaptation，不能称为完整等规模复现。",
+                 f"Scale boundary: the official Overcooked Counter Circuit S1 reference script uses 100 parallel environments and 10,000,000 joint environment steps per biased/adaptive pair. This LBF run uses {ppo.get('num_envs', '—')} parallel environments and targets {integer(requested_steps)} cumulative steps. The rollout batch is smaller because of the memory budget; the PPO update rule is unchanged. There is no author-provided official LBF result at this scale, so this remains a task adaptation rather than a full reproduction at matched scale.", "p")
+    if is_resume:
+        body += text(f"原 checkpoint 的完整配置继续保留，以通过恢复兼容性校验；本次累计步数目标由 protocol.execution 单独记录。每个 update 含 {integer(steps_per_update)} joint steps，因此累计目标向上取整为 {integer(effective_steps)}。这一区别只涉及执行预算，不改变 reward、PPO 或模型结构。",
+                     f"The checkpoint's complete configuration is retained for resume compatibility; protocol.execution records this invocation's cumulative target separately. Each update contains {integer(steps_per_update)} joint steps, so the effective target rounds upward to {integer(effective_steps)}. This changes the execution budget, not rewards, PPO or model architecture.", "p")
     body += text(f"本次 LBF hidden event 是成功采集初始位置最靠左的 food，最多计一次；biased role 的 event weight 为 {reward.get('biased_leftmost_weight', '—')}，task reward weight 为 {reward.get('biased_task_weight', '—')}；adaptive role 的 task reward weight 为 {reward.get('adaptive_task_weight', '—')}。没有额外 distance shaping、LOAD reward、heuristic policy 或 imitation。该偏好是 LBF 的 task-specific 定义，并非原论文提供的 LBF 参数。",
                  f"The LBF hidden event is successful collection of the initially leftmost food, credited at most once. The biased role's event weight is {reward.get('biased_leftmost_weight', '—')} and its task-reward weight is {reward.get('biased_task_weight', '—')}; the adaptive role's task-reward weight is {reward.get('adaptive_task_weight', '—')}. No extra distance shaping, LOAD reward, heuristic policy or imitation is added. This is a task-specific LBF utility, not an original-paper LBF setting.", "p")
     body += text("环境、agent 与 training 的职责分离：环境仅接收 joint actions 并返回 state、observation、reward 和 episode flags；agent 仅负责 inference；training module 管理 rollout 和更新；checkpoint module 分别导出两个角色。训练与 evaluation 均按 HSP 约定从全部六个动作采样，由原生游戏处理越界移动和碰撞，不使用 action mask。",
@@ -231,6 +253,9 @@ def build(run_dir=DEFAULT_RUN, output=DEFAULT_OUTPUT):
     body += text("指标定义：task return 是每个 episode 的共享 team reward 之和，采用 mean(agent_rewards) 口径，完整采集三份 food 时为 0.5。mean food collected 的上限为 3；full completion rate 指三份 food 全部采集的 episode 占比。训练中的 hidden utility 不计入 evaluation 指标。",
                  "Metrics: task return is the episode sum of shared team reward using mean(agent_rewards), reaching 0.5 when all three food items are collected. Mean food collected is bounded by three; full completion rate is the fraction of episodes collecting all three. Hidden utility is excluded from evaluation metrics.", "p")
     body += text("Learning curves", "Learning curves", "h3")
+    if is_resume:
+        body += text(f"以下曲线仅显示从累计 {integer(initial_steps)} steps 恢复后的本次续训阶段，横轴仍为累计 joint environment steps；较早 pilot 阶段没有重新训练，也未在本图中补绘。",
+                     f"The curves below show only this continuation after restoration at {integer(initial_steps)} steps. Their x-axis retains cumulative joint environment steps; the earlier pilot was neither retrained nor reconstructed in these figures.", "p")
     body += '<figure>' + chart(metrics, "completed_episode_task_return_mean", "Training task return", output_path=output.parent / "task-return.svg", fixed_max=.5)
     body += text("每个点表示一次 update 中已结束 episodes 的平均 task return，未经平滑；尚无完整 episode 的 update 不绘制为零。横轴每步对应一次 joint environment transition，不按 agent 数重复计数。",
                  "Each point is the unsmoothed mean task return over episodes completed within an update. Updates without completed episodes are omitted rather than plotted as zero. Each x-axis step is one joint environment transition, without multiplication by agent count.", "figcaption") + '</figure>'
@@ -289,16 +314,27 @@ def build(run_dir=DEFAULT_RUN, output=DEFAULT_OUTPUT):
                          f"The first successful episode is selected by the predefined rule: board_id={trace.get('board_id', '—')}, candidate at physical agent {trace.get('candidate_physical_agent', '—')}. The table inspects joint LOAD events and collection, not average performance, and does not replace the full evaluation.", "p")
     if initial.get("conditions"):
         before = initial["conditions"].get("trained_pair", {})
-        body += text(f"训练前 reference evaluation：mean food collected={number(before.get('mean_food_collected'))}，mean task return={number(before.get('mean_team_return'))}，full completion={percent(before.get('success_rate'))}，n={integer(before.get('n_episodes'))}，evaluation seed={initial.get('seed', '—')}。它与 final evaluation 的 seed、样本数可能不同，不能把二者差值直接当作 matched treatment effect。",
-                     f"Pre-training reference evaluation: mean food collected={number(before.get('mean_food_collected'))}, mean task return={number(before.get('mean_team_return'))}, full completion={percent(before.get('success_rate'))}, n={integer(before.get('n_episodes'))}, evaluation seed={initial.get('seed', '—')}. Its seed and sample count may differ from final evaluation; their difference is not a matched treatment effect.", "p")
+        reference_zh = f"续训前 reference evaluation（模型已累计训练 {integer(initial_steps)} steps）" if is_resume else "训练前 reference evaluation"
+        reference_en = f"Pre-continuation reference evaluation (model already trained for {integer(initial_steps)} cumulative steps)" if is_resume else "Pre-training reference evaluation"
+        body += text(f"{reference_zh}：mean food collected={number(before.get('mean_food_collected'))}，mean task return={number(before.get('mean_team_return'))}，full completion={percent(before.get('success_rate'))}，n={integer(before.get('n_episodes'))}，evaluation seed={initial.get('seed', '—')}。它与 final evaluation 的 seed、样本数可能不同，不能把二者差值直接当作 matched treatment effect。",
+                     f"{reference_en}: mean food collected={number(before.get('mean_food_collected'))}, mean task return={number(before.get('mean_team_return'))}, full completion={percent(before.get('success_rate'))}, n={integer(before.get('n_episodes'))}, evaluation seed={initial.get('seed', '—')}. Its seed and sample count may differ from final evaluation; their difference is not a matched treatment effect.", "p")
     body += '</section><section id="evidence">' + text(sections[3][1], sections[3][2], "h2")
     evidence_rows = [(("Interface tests",)*2, (f"tests={integer(tests.get('tests_run'))}; failures={integer(tests.get('failures'))}; errors={integer(tests.get('errors'))}; skipped={integer(tests.get('skipped'))}; successful={tests.get('successful', '—')}",)*2),
                      (("Checkpoint / export",)*2, (f"reload_exact={final.get('checkpoint_reload_exact', '—')}; evaluation_uses_reloaded_exports={final.get('evaluation_uses_reloaded_exports', '—')}",)*2),
                      (("GPU execution",)*2, (f"backend={runtime.get('backend', '—')}; physical_gpu={runtime.get('physical_gpu', '—')}; training_arrays_on_gpu={runtime.get('all_training_state_on_gpu', '—')}; evaluation_arrays_on_gpu={final.get('all_numerical_arrays_on_gpu', '—')}",)*2)]
+    if is_resume:
+        evidence_rows.append((("本次续训新增步数", "New steps in this continuation"),
+                              (integer(final.get("new_environment_steps")),)*2))
+        if finite(final.get("training_elapsed_seconds")):
+            evidence_rows.append((("本次执行计时", "Current invocation elapsed time"),
+                                  (f"{number(final['training_elapsed_seconds'], 1)} seconds",)*2))
     for index, monitor in enumerate(monitors, 1):
         evidence_rows.append(((f"GPU monitor {index}",)*2,
             (f"sampled worker peak={integer(monitor.get('sampled_process_peak_mib'))} MiB; sampled project peak={integer(monitor.get('sampled_project_peak_mib'))} MiB; shared budget={integer(monitor.get('effective_budget_mib', monitor.get('budget_mib')))} MiB; exit={monitor.get('returncode', '—')}",)*2))
     body += table((("证据", "Evidence"), ("保存的记录", "Saved record")), evidence_rows)
+    if is_resume:
+        body += text("本次执行计时包含续训过程中的 checkpoint 和 evaluation，但不包含此前 pilot 的训练耗时及本次前置检查；它不是累计训练到目标步数的总耗时。parameter_changed 表示模型相对于本次恢复时的参数发生变化，不是相对于最初的随机初始化。",
+                     "Elapsed time covers this continuation, including its checkpoints and evaluation, but excludes earlier pilot training and this invocation's preflight checks. It is not the total time required to reach the cumulative target. parameter_changed compares with parameters at restoration, not the original random initialization.", "p")
     body += text("表中的 — 表示记录未提供该证据；不能解读为检查通过。GPU peak 是 monitor 的采样峰值，不等于连续硬件测量的绝对峰值。报告生成只读取文件，不启动游戏、GPU computation 或训练。",
                  "A dash means the evidence is absent, not that a check passed. GPU peaks are sampled monitor maxima rather than continuously measured hardware maxima. Report generation only reads files and does not run the game, GPU computation or training.", "p")
     if records["status"].get("status") == "failed":
@@ -308,10 +344,10 @@ def build(run_dir=DEFAULT_RUN, output=DEFAULT_OUTPUT):
     body += text("即使 learned pair 能够采集，也只能支持当前接口和共同训练配对具有基本合作功能。NOOP control 较差部分来自 force_coop 的任务定义，不能单独作为学习优越性的证明；random control 用于补充说明对可交互 partner 的依赖。正式判断还需同时检查完成率、双方 LOAD 事件和不同物理位置的表现。",
                  "Even successful collection by the learned pair supports only interface functionality and cooperation with the jointly trained partner. Poor NOOP-control performance partly follows from force_coop itself and is not sufficient evidence of learning superiority; the random control adds information about dependence on an interactive partner. Assessment also requires completion rates, joint LOAD events and both physical placements.", "p")
     body += text("后续依次补充：多个 training seeds 与更大 evaluation 样本；与未见 partners 的 cross-play；不同 hidden utility 下的 candidate population 及行为差异；最后再按原始 NEST 方案检验决策差异、执行差异和嵌套结构。当前实验不把采集失败归因于某一类方法，也不把完成预定步数等同于 convergence。",
-                 "Next validation should add multiple training seeds and larger evaluation samples, cross-play with unseen partners, and candidate populations with different hidden utilities and measured behavioral differences. Only then should the original NEST experiments test decision differences, execution differences and nesting. This pilot does not attribute collection failures to a class of methods or equate reaching the step budget with convergence.", "p")
+                 "Next validation should add multiple training seeds and larger evaluation samples, cross-play with unseen partners, and candidate populations with different hidden utilities and measured behavioral differences. Only then should the original NEST experiments test decision differences, execution differences and nesting. This experiment does not attribute collection failures to a class of methods or equate reaching the step budget with convergence.", "p")
     body += text("可追溯记录", "Traceable records", "h3")
     paths = [run_dir / f"{name}.json" for name in names]
-    paths += [run_dir / "metrics.jsonl", run_dir / "tests.log", run_dir / "checkpoint_final.msgpack.json",
+    paths += [run_dir / "metrics.jsonl", run_dir / "tests.log", run_dir / "core_preservation.json", run_dir / "checkpoint_final.msgpack.json",
               run_dir / "biased_teammate.msgpack.json", run_dir / "adaptive_partner.msgpack.json"] + monitor_paths
     paths += [output.parent / "task-return.svg", output.parent / "policy-entropy.svg",
               ROOT / "requirements-lbf-report.txt", ROOT / "lbf_gpu/agents.py", ROOT / "lbf_gpu/training.py", ROOT / "lbf_gpu/rewards.py",
@@ -331,7 +367,7 @@ def build(run_dir=DEFAULT_RUN, output=DEFAULT_OUTPUT):
     body += '</section></main></div><footer>' + text(f"报告生成时间：{generated}。页面按实验逻辑组织；数值随保存的证据更新。",
                  f"Report generated: {generated}. The page follows the experimental argument; numerical results update from saved evidence.") + '</footer></div>'
     compact = dict(format="lbf-hsp-report-summary-v1", generated_at_utc=generated,
-                   run_dir=str(run_dir.relative_to(ROOT)), config=config,
+                   run_dir=str(run_dir.relative_to(ROOT)), config=config, execution=execution,
                    source_commit=protocol.get("hsp_source_commit"), source_sha256=protocol.get("source_sha256", {}),
                    status=records["status"], tests=tests, runtime=runtime,
                    metrics_records=len(metrics), last_metrics=metrics[-1] if metrics else None,

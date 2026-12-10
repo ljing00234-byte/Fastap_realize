@@ -1,4 +1,4 @@
-"""Monitored HSP S1 LBF pilot; core PPO is shared with the existing HSP port."""
+"""Monitored HSP S1 LBF training/resume; PPO is shared with the existing HSP port."""
 from __future__ import annotations
 
 import argparse
@@ -37,7 +37,15 @@ def provenance(args):
              ROOT / "hsp_gpu/training.py", ROOT / "hsp_gpu/rewards.py", ROOT / "scripts/gpu2_monitor.py",
              ROOT / "scripts/run_nest_experiment1.py", ROOT / "scripts/lbf-env.sh", Path(__file__),
              args.config, ROOT / "requirements-lbf-gpu.txt"]
-    return dict(config=json.loads(args.config.read_text()),
+    settings = json.loads(args.config.read_text())
+    requested = args.target_steps or settings["total_environment_steps"]
+    stride = settings["ppo"]["num_envs"] * settings["ppo"]["rollout_length"]
+    execution = dict(requested_target_environment_steps=requested,
+                     effective_target_environment_steps=math.ceil(requested / stride) * stride,
+                     resume_from=str(args.resume.relative_to(ROOT)) if args.resume else None,
+                     resume_payload_sha256=hashlib.sha256(args.resume.read_bytes()).hexdigest() if args.resume else None,
+                     resume_metadata_sha256=hashlib.sha256(Path(str(args.resume) + ".json").read_bytes()).hexdigest() if args.resume else None)
+    return dict(config=settings, execution=execution,
                 source_sha256={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files},
                 hsp_source_commit="79be728dafaa6217cc15d285525bb4dc149bdeda",
                 implementation_scope="LBF interface adaptation of the existing HSP Stage 1 JAX port")
@@ -84,6 +92,7 @@ def worker(args, protocol):
         state = trainer.initialize(jax.random.PRNGKey(settings["seed"]))
         if args.resume:
             state = load_checkpoint(args.resume, state, settings)
+        initial_steps, initial_update = int(state.environment_steps), int(state.update_count)
         leaves = jax.tree.leaves(state)
         if any(any(device.platform != "gpu" for device in leaf.devices()) for leaf in leaves):
             raise RuntimeError("All training state must reside on GPU")
@@ -92,6 +101,8 @@ def worker(args, protocol):
             expected_peak_mib=args.expected_peak_mib, shared_budget_mib=int(os.environ["FASTAP_MONITORED_PROJECT_BUDGET_MIB"]),
             backend=jax.default_backend(), all_training_state_on_gpu=True,
             packages={p: version(p) for p in ("jax", "jaxlib", "flax", "optax", "jumanji", "numpy")},
+            initial_environment_steps=initial_steps, initial_update_count=initial_update,
+            execution=protocol["execution"],
             expanded_ppo=asdict(config), environment_spec=env.spec, tests=checks))
         short_evaluate = build_evaluator(env, agent, episodes_per_role=16, include_controls=False)
         target_steps = args.target_steps or settings["total_environment_steps"]
@@ -150,9 +161,13 @@ def worker(args, protocol):
         evaluate = build_evaluator(env, restored_agent, episodes_per_role=settings["evaluation_episodes_per_role"], include_controls=True)
         result = evaluate(tuple(exported), seed=20261213)
         result.update(environment_steps=int(state.environment_steps), training_seed=settings["seed"],
+                      initial_environment_steps=initial_steps,
+                      new_environment_steps=int(state.environment_steps)-initial_steps,
+                      requested_target_environment_steps=target_steps,
                       evaluation_uses_reloaded_exports=True, checkpoint_reload_exact=True,
                       parameter_changed=[initial_digest[r] != tree_digest(exported[r]) for r in (0, 1)],
                       training_elapsed_seconds=time.monotonic()-started,
+                      training_elapsed_seconds_scope="current invocation including checkpoints/evaluation; excludes earlier training and checks",
                       convergence_claim=False, official_lbf_reproduction=False)
         write_json(args.run_dir / "evaluation_final.json", result)
         if provenance(args) != protocol:

@@ -98,3 +98,29 @@ source scripts/lbf-env.sh
 主要指标是实际采集 food 数、至少采集一个 food 的 episode 比例、全部 3 个 food 采集完成的 success rate，以及未经 hidden reward 修改的 team return。另记录 collection event 是否同时伴随双方 LOAD、各物理位置的结果和逐回合数据。完整采集的判据是 food 状态，而不是要求 team return 达到 1。
 
 配对成绩属于两个 policy 的共同表现。NOOP 和 random replacement controls 可以提供合作贡献的证据，但有限评价不能证明普遍的 unseen-partner generalization。训练完成不等于 convergence；一个 pair 成功也不等于生成了有效的 HSP population。本文件只说明实现与评价协议，具体观察应填入后续中英双语 HTML 报告，并与原始运行数据对应。
+
+## 6. 单个 candidate 的正式续训
+
+根据本轮确认的范围，正式训练仅将已有 seed 7 candidate 继续训练到累计 10M steps，不启动 population generation。起点是功能 pilot 的完整 checkpoint，累计 2,009,600 steps；恢复时保留两个 role 的参数、optimizer state、ValueNorm、RNG 和环境 state。reward、模型结构和 PPO 配置保持不变。
+
+```bash
+source scripts/lbf-env.sh
+"$LBF_PYTHON" scripts/run_lbf_hsp.py outputs/lbf_hsp_single_formal_20261210 \
+  --resume outputs/lbf_hsp_first_20261210_v2/checkpoint_final.msgpack \
+  --target-steps 10000000
+```
+
+每个 PPO update 推进 32 × 400 = 12,800 joint steps，因而 10M 目标向上取整至 **10,009,600 steps**。从 pilot checkpoint 继续时，新增 **8,000,000 steps，即 625 个 updates**。这些是执行预算，不表示尚未运行的结果已经完成。
+
+checkpoint 的原配置保留原值，以便执行严格兼容性校验。实际 requested/effective target、resume checkpoint 路径及 payload/metadata SHA-256 单独写入 `protocol.execution`；`runtime` 记录本次恢复时的 steps 和 update count。不要把原配置中的 2M pilot 预算误读为这次执行的目标。
+
+正式续训的 HTML 使用独立目录，保留已有 pilot 报告：
+
+```bash
+source scripts/lbf-env.sh
+"$LBF_PYTHON" -B scripts/export_lbf_hsp_report.py \
+  --run-dir outputs/lbf_hsp_single_formal_20261210 \
+  --output reports/lbf-hsp-formal/index.html
+```
+
+该报告的 learning curves 只覆盖本次续训阶段，横轴仍为累计 joint environment steps。`evaluation_initial.json` 应表述为累计 2,009,600 steps 时的续训前 reference，不能称为未训练 policy；`parameter_changed` 相对于恢复时的参数计算。`training_elapsed_seconds` 包含本次续训中的 checkpoint 和 evaluation，但不包含此前 pilot 的耗时及本次前置检查，因此不是累计 10M steps 的总训练耗时。继续同一个 seed 也不构成新的独立 training repeat。
