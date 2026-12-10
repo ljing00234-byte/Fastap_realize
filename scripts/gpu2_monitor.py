@@ -119,6 +119,7 @@ def pending_allocations(processes):
     hsp_probe_script = str(ROOT / "scripts/check_hsp_gpu_env.py").encode()
     hsp_train_script = str(ROOT / "scripts/run_hsp_gpu.py").encode()
     lbf_train_script = str(ROOT / "scripts/run_lbf_hsp.py").encode()
+    lbf_population_script = str(ROOT / "scripts/run_lbf_hsp_population.py").encode()
     lbf_probe_script = str(ROOT / "scripts/check_lbf_gpu_env.py").encode()
     for pid, used in processes.items():
         try:
@@ -128,7 +129,7 @@ def pending_allocations(processes):
         if any(script in args for script in (baseline_script, fastap_script, cooperation_script, pool_ego_script,
                                              shared_pool_ego_script, lbf_switch_script, nest_script, brdiv_script,
                                              brdiv_ego_script, jaxaht_script, hsp_probe_script, hsp_train_script,
-                                             lbf_train_script, lbf_probe_script)):
+                                             lbf_train_script, lbf_probe_script, lbf_population_script)):
             flag = b"--expected-peak-mib"
             peak = int(args[args.index(flag) + 1]) if flag in args else BASELINE_PEAK
         elif smoke_script in args or pp_switch_script in args or cn_switch_script in args:

@@ -1,0 +1,18 @@
+{
+  "format": "lbf-hsp-population-v1",
+  "base_config": "configs/lbf_hsp_first_teammate.json",
+  "preferred_sides": ["north", "south", "west", "east"],
+  "hidden_weights": [0.05, 0.10, 0.20],
+  "repeats_per_utility": 3,
+  "first_training_seed": 1,
+  "steps_per_candidate": 10000000,
+  "selection_size": 18,
+  "selection_seed": 0,
+  "evaluation_episodes_per_role": 64,
+  "evaluation_seed": 20261213,
+  "expected_peak_mib": 1536,
+  "execution": "persistent_sequential",
+  "report_output": "reports/lbf-hsp-population/index.html",
+  "reference_run": "outputs/lbf_hsp_single_formal_20261210",
+  "scope": "36 independent HSP Stage 1 pairs, 12 task-specific LBF collection-side utilities with three initialization seeds each. Original HSP PPO, model, 32 environments, 400-step rollouts, 15 epochs, one minibatch, task weights of one and no dense shaping are retained. The earlier leftmost-food policy is an independent reference, not relabeled or reused as a side-preference candidate. Different utilities do not establish behavioral diversity or decision-strategy coverage."
+}

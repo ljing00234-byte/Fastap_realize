@@ -68,7 +68,7 @@ class GPUBackendSelectionTests(unittest.TestCase):
 
 class ProcessOwnershipTests(unittest.TestCase):
     def test_lbf_workers_reserve_declared_peak_before_allocation(self):
-        for name in ("run_lbf_hsp.py", "check_lbf_gpu_env.py"):
+        for name in ("run_lbf_hsp.py", "check_lbf_gpu_env.py", "run_lbf_hsp_population.py"):
             script = str(monitor.ROOT / "scripts" / name).encode()
             cmdline = b"\0".join([b"python", script, b"--worker", b"--expected-peak-mib", b"1536"])
             with patch.object(monitor.Path, "read_bytes", return_value=cmdline):
