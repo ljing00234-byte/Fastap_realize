@@ -1,0 +1,3 @@
+# Verified report renderer; run with the project cache/environment settings.
+-r requirements-lbf-gpu.txt
+matplotlib==3.7.5

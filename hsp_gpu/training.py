@@ -211,12 +211,16 @@ class TrainingBatch:
 class S1Trainer:
     """Train one independent biased/response pair; no filesystem side effects."""
 
-    def __init__(self, agent: Agent, env: Environment, config: PPOConfig, weights):
+    def __init__(self, agent: Agent, env: Environment, config: PPOConfig, weights,
+                 *, reward_fn=compute_rewards, reward_event_count=13):
         config.validate()
         self.agent, self.env, self.config = agent, env, config
         self.weights = jnp.asarray(weights, jnp.float32)
-        if self.weights.shape != (2, 14):
-            raise ValueError("Stage-one hidden utility weights must have shape (2, 14)")
+        if self.weights.shape != (2, reward_event_count + 1):
+            raise ValueError(f"Stage-one hidden utility weights must have shape (2, {reward_event_count + 1})")
+        # Only task event composition is injected. The default Overcooked
+        # rewards and every PPO/GAE/ValueNorm/update operation remain unchanged.
+        self.reward_fn = reward_fn
         self.actor_optimizer = optax.chain(
             optax.clip_by_global_norm(config.max_grad_norm),
             optax.adam(config.learning_rate, eps=config.adam_epsilon))
@@ -282,7 +286,7 @@ class S1Trainer:
             # newly sampled roles of an automatically reset episode.
             features = role_order(info["features"], flip)
             dense = role_order(info["dense_reward"], flip)
-            reward, parts = compute_rewards(features, base_reward, state.weights,
+            reward, parts = self.reward_fn(features, base_reward, state.weights,
                                             dense, config.shaping_factor)
             task_acc = task_acc + base_reward
             training_acc = training_acc + reward
