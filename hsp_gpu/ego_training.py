@@ -11,6 +11,7 @@ minibatches for truncated backpropagation through the ego recurrent state.
 """
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from flax import struct
@@ -114,7 +115,8 @@ class FrozenPoolEgoTrainer:
 
     def __init__(self, ego_agent, partner_agent, env, config: PPOConfig,
                  partner_actor_params, *, shaping_horizon=100_000_000,
-                 recurrent_chunk_length=10, partner_policy_ids=None):
+                 recurrent_chunk_length=10, partner_policy_ids=None,
+                 success_return_threshold=20.0):
         config.validate()
         if type(recurrent_chunk_length) is not int or recurrent_chunk_length < 1:
             raise ValueError("recurrent_chunk_length must be a positive integer")
@@ -125,6 +127,10 @@ class FrozenPoolEgoTrainer:
             raise ValueError("Recurrent chunk count must divide into complete minibatches")
         if type(shaping_horizon) is not int or shaping_horizon < 0:
             raise ValueError("shaping_horizon must be a nonnegative integer")
+        if isinstance(success_return_threshold, bool) or not math.isfinite(success_return_threshold):
+            raise ValueError("success_return_threshold must be finite")
+        # Environment-specific reporting only; this threshold never enters PPO.
+        self.success_return_threshold = float(success_return_threshold)
         self.agent, self.partner_agent, self.env, self.config = ego_agent, partner_agent, env, config
         self.recurrent_chunk_length, self.shaping_horizon = recurrent_chunk_length, shaping_horizon
         self.partner_actor_params = jax.tree.map(jnp.asarray, partner_actor_params)
@@ -352,7 +358,7 @@ class FrozenPoolEgoTrainer:
             trajectory.partner_indices, trajectory.ego_placements, values, self.pool_size)
         completed = tally(trajectory.dones.astype(jnp.float32))
         task_sums = tally(trajectory.completed_task_returns)
-        successes = tally((trajectory.dones & (trajectory.completed_task_returns >= 20)).astype(jnp.float32))
+        successes = tally((trajectory.dones & (trajectory.completed_task_returns >= self.success_return_threshold)).astype(jnp.float32))
         state = state.replace(train_state=policy, rng=key, update_count=state.update_count + 1,
                               environment_steps=state.environment_steps + self.config.steps_per_update,
                               partner_episode_counts=state.partner_episode_counts + completed,
