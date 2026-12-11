@@ -1,0 +1,360 @@
+{
+  "format": "overcooked-hsp-ego-diagnosis-v1",
+  "generated_at": "2026-12-11T14:15:34+08:00",
+  "training_complete": true,
+  "environment_steps": 100000000,
+  "successful_episodes": 6,
+  "evaluation_episodes": 1152,
+  "continuous_updates": true,
+  "identical_segment_protocols": true,
+  "nonfinite_metrics": 0,
+  "shaping_schedule_max_error": 4.760742189358069e-08,
+  "partner_placement_episode_count_min": 6809.0,
+  "partner_placement_episode_count_max": 7094.0,
+  "mean_partners_per_update": 6.6064,
+  "windows": [
+    {
+      "lo": 0,
+      "hi": 500000,
+      "episodes": 1248,
+      "task_return": 12.996794871794872,
+      "success_rate": 0.2564102564102564,
+      "shaping_factor": 0.9975199997425079,
+      "entropy": 1.186224435766538,
+      "approx_kl_mean": 0.050583422979495175,
+      "approx_kl_max": 0.11925362795591354
+    },
+    {
+      "lo": 500000,
+      "hi": 1000000,
+      "episodes": 1248,
+      "task_return": 46.58653846153846,
+      "success_rate": 0.7620192307692307,
+      "shaping_factor": 0.9925279999390627,
+      "entropy": 0.7401799378104699,
+      "approx_kl_mean": 0.1083307593392256,
+      "approx_kl_max": 0.31928515434265137
+    },
+    {
+      "lo": 1000000,
+      "hi": 1500000,
+      "episodes": 1248,
+      "task_return": 58.79807692307692,
+      "success_rate": 0.8557692307692307,
+      "shaping_factor": 0.9875359997535363,
+      "entropy": 0.5965233768026034,
+      "approx_kl_mean": 0.10860019315702793,
+      "approx_kl_max": 0.22274890542030334
+    },
+    {
+      "lo": 1500000,
+      "hi": 2000000,
+      "episodes": 1256,
+      "task_return": 61.59235668789809,
+      "success_rate": 0.8678343949044586,
+      "shaping_factor": 0.982528000120904,
+      "entropy": 0.6398330446641156,
+      "approx_kl_mean": 0.10369549561173293,
+      "approx_kl_max": 0.6038797497749329
+    },
+    {
+      "lo": 2000000,
+      "hi": 2500000,
+      "episodes": 1248,
+      "task_return": 64.03846153846153,
+      "success_rate": 0.8597756410256411,
+      "shaping_factor": 0.9775200008581846,
+      "entropy": 0.6864385486413271,
+      "approx_kl_mean": 0.0995399391469665,
+      "approx_kl_max": 0.33824411034584045
+    },
+    {
+      "lo": 2500000,
+      "hi": 3000000,
+      "episodes": 1248,
+      "task_return": 65.2724358974359,
+      "success_rate": 0.8525641025641025,
+      "shaping_factor": 0.9725279999084961,
+      "entropy": 0.6263352617239341,
+      "approx_kl_mean": 0.09842148480507043,
+      "approx_kl_max": 0.23918738961219788
+    },
+    {
+      "lo": 3000000,
+      "hi": 3500000,
+      "episodes": 1248,
+      "task_return": 66.42628205128206,
+      "success_rate": 0.8677884615384616,
+      "shaping_factor": 0.9675360001050509,
+      "entropy": 0.5466691677769026,
+      "approx_kl_mean": 0.10292691672937228,
+      "approx_kl_max": 0.27885738015174866
+    },
+    {
+      "lo": 3500000,
+      "hi": 4000000,
+      "episodes": 1256,
+      "task_return": 66.28980891719745,
+      "success_rate": 0.8742038216560509,
+      "shaping_factor": 0.962527999832372,
+      "entropy": 0.5513290984995046,
+      "approx_kl_mean": 0.09359292919706007,
+      "approx_kl_max": 0.34953561425209045
+    },
+    {
+      "lo": 4000000,
+      "hi": 4500000,
+      "episodes": 1248,
+      "task_return": 39.66346153846154,
+      "success_rate": 0.6402243589743589,
+      "shaping_factor": 0.9575199996813749,
+      "entropy": 0.7417787405160757,
+      "approx_kl_mean": 0.11794377610278435,
+      "approx_kl_max": 0.49187949299812317
+    },
+    {
+      "lo": 4500000,
+      "hi": 5000000,
+      "episodes": 1248,
+      "task_return": 8.461538461538462,
+      "success_rate": 0.16987179487179488,
+      "shaping_factor": 0.9525280010241729,
+      "entropy": 0.8533045225418531,
+      "approx_kl_mean": 0.04006071156040073,
+      "approx_kl_max": 0.4265022575855255
+    },
+    {
+      "lo": 5000000,
+      "hi": 5500000,
+      "episodes": 1248,
+      "task_return": 0.592948717948718,
+      "success_rate": 0.029647435897435896,
+      "shaping_factor": 0.9475360004565655,
+      "entropy": 0.20887558109676227,
+      "approx_kl_mean": 0.022511930514622528,
+      "approx_kl_max": 0.42437857389450073
+    },
+    {
+      "lo": 5500000,
+      "hi": 6000000,
+      "episodes": 1256,
+      "task_return": 0.1910828025477707,
+      "success_rate": 0.009554140127388535,
+      "shaping_factor": 0.9425279999234873,
+      "entropy": 0.40940892368934717,
+      "approx_kl_mean": 0.012348656198543728,
+      "approx_kl_max": 0.5252587795257568
+    },
+    {
+      "lo": 6000000,
+      "hi": 6500000,
+      "episodes": 1248,
+      "task_return": 0.0,
+      "success_rate": 0.0,
+      "shaping_factor": 0.9375200007970517,
+      "entropy": 0.8600993297803097,
+      "approx_kl_mean": 0.04132449126784475,
+      "approx_kl_max": 0.5735936164855957
+    },
+    {
+      "lo": 6500000,
+      "hi": 7000000,
+      "episodes": 1248,
+      "task_return": 0.4967948717948718,
+      "success_rate": 0.023237179487179488,
+      "shaping_factor": 0.9325280006115253,
+      "entropy": 0.9174544761578242,
+      "approx_kl_mean": 0.07556947674124669,
+      "approx_kl_max": 0.49100592732429504
+    },
+    {
+      "lo": 7000000,
+      "hi": 7500000,
+      "episodes": 1248,
+      "task_return": 28.990384615384617,
+      "success_rate": 0.4791666666666667,
+      "shaping_factor": 0.9275360000439179,
+      "entropy": 0.7645763233304024,
+      "approx_kl_mean": 0.058233998918858096,
+      "approx_kl_max": 0.2998407781124115
+    },
+    {
+      "lo": 7500000,
+      "hi": 8000000,
+      "episodes": 1256,
+      "task_return": 43.75796178343949,
+      "success_rate": 0.6552547770700637,
+      "shaping_factor": 0.9225280003942502,
+      "entropy": 0.7231410293822076,
+      "approx_kl_mean": 0.06017507511861385,
+      "approx_kl_max": 0.3428155481815338
+    },
+    {
+      "lo": 8000000,
+      "hi": 8500000,
+      "episodes": 1248,
+      "task_return": 55.09615384615385,
+      "success_rate": 0.8477564102564102,
+      "shaping_factor": 0.9175200011485662,
+      "entropy": 0.6227972211363988,
+      "approx_kl_mean": 0.05114765122580605,
+      "approx_kl_max": 0.5475038290023804
+    },
+    {
+      "lo": 8500000,
+      "hi": 9000000,
+      "episodes": 1248,
+      "task_return": 56.955128205128204,
+      "success_rate": 0.8701923076923077,
+      "shaping_factor": 0.9125280005809588,
+      "entropy": 0.5772497738019015,
+      "approx_kl_mean": 0.05607119700513207,
+      "approx_kl_max": 0.19718487560749054
+    },
+    {
+      "lo": 9000000,
+      "hi": 9500000,
+      "episodes": 1248,
+      "task_return": 31.634615384615383,
+      "success_rate": 0.6794871794871795,
+      "shaping_factor": 0.9075360000133514,
+      "entropy": 0.7613324010983492,
+      "approx_kl_mean": 0.07573018416475791,
+      "approx_kl_max": 0.27955782413482666
+    },
+    {
+      "lo": 9500000,
+      "hi": 10000000,
+      "episodes": 1256,
+      "task_return": 18.089171974522294,
+      "success_rate": 0.3718152866242038,
+      "shaping_factor": 0.9025280004853655,
+      "entropy": 1.1528939357988395,
+      "approx_kl_mean": 0.058867860300715565,
+      "approx_kl_max": 0.27712470293045044
+    },
+    {
+      "lo": 10000000,
+      "hi": 10500000,
+      "episodes": 1248,
+      "task_return": 1.6826923076923077,
+      "success_rate": 0.040865384615384616,
+      "shaping_factor": 0.8975200011179998,
+      "entropy": 1.4294897409585805,
+      "approx_kl_mean": 0.020297638782395575,
+      "approx_kl_max": 1.0073753595352173
+    },
+    {
+      "lo": 10500000,
+      "hi": 11000000,
+      "episodes": 1248,
+      "task_return": 0.4166666666666667,
+      "success_rate": 0.020032051282051284,
+      "shaping_factor": 0.8925280001683112,
+      "entropy": 1.0631615210037966,
+      "approx_kl_mean": 0.006275078047437068,
+      "approx_kl_max": 0.012610098347067833
+    },
+    {
+      "lo": 11000000,
+      "hi": 11500000,
+      "episodes": 1248,
+      "task_return": 0.44871794871794873,
+      "success_rate": 0.020032051282051284,
+      "shaping_factor": 0.8875360011290281,
+      "entropy": 0.36054059843986463,
+      "approx_kl_mean": 0.0035412416657961262,
+      "approx_kl_max": 0.008408086374402046
+    },
+    {
+      "lo": 11500000,
+      "hi": 12000000,
+      "episodes": 1256,
+      "task_return": 0.28662420382165604,
+      "success_rate": 0.013535031847133758,
+      "shaping_factor": 0.8825280009561284,
+      "entropy": 0.475644542058562,
+      "approx_kl_mean": 0.004943931907575554,
+      "approx_kl_max": 0.01416073925793171
+    }
+  ],
+  "max_approx_kl": {
+    "value": 1.0073753595352173,
+    "environment_steps": 10073600
+  },
+  "final_role_means": {
+    "0": {
+      "events": {
+        "put_onion_on_X": 1.8776041666666667,
+        "put_dish_on_X": 4.911458333333333,
+        "put_soup_on_X": 0.014756944444444444,
+        "pickup_onion_from_X": 0.9748263888888888,
+        "pickup_onion_from_O": 1.5208333333333333,
+        "pickup_dish_from_X": 1.9722222222222223,
+        "pickup_dish_from_D": 3.3272569444444446,
+        "pickup_soup_from_X": 0.006076388888888889,
+        "USEFUL_DISH_PICKUP": 0.08940972222222222,
+        "SOUP_PICKUP": 0.014756944444444444,
+        "PLACEMENT_IN_POT": 0.3541666666666667,
+        "delivery": 0.005208333333333333,
+        "stay": 38.87152777777778
+      },
+      "interact_fraction": 0.1897721348537339,
+      "movement_count": 83.50347222222223,
+      "blocked_move_count": 200.99045138888889
+    },
+    "1": {
+      "events": {
+        "put_onion_on_X": 2.4288194444444446,
+        "put_dish_on_X": 0.1189236111111111,
+        "put_soup_on_X": 0.001736111111111111,
+        "pickup_onion_from_X": 1.8046875,
+        "pickup_onion_from_O": 0.9644097222222222,
+        "pickup_dish_from_X": 0.1753472222222222,
+        "pickup_dish_from_D": 0.001736111111111111,
+        "pickup_soup_from_X": 0.001736111111111111,
+        "USEFUL_DISH_PICKUP": 0.0,
+        "SOUP_PICKUP": 0.0,
+        "PLACEMENT_IN_POT": 0.24913194444444445,
+        "delivery": 0.0,
+        "stay": 62.03125
+      },
+      "interact_fraction": 0.07496093586087227,
+      "movement_count": 121.62326388888889,
+      "blocked_move_count": 185.53298611111111
+    }
+  },
+  "matched_rng_failure_traces": {
+    "0": {
+      "episode_indices": [
+        0
+      ],
+      "distinct_ego_action_sequences": 1,
+      "distinct_joint_position_traces": 18
+    },
+    "1": {
+      "episode_indices": [
+        0
+      ],
+      "distinct_ego_action_sequences": 1,
+      "distinct_joint_position_traces": 18
+    }
+  },
+  "local_rollout_batch": 3200,
+  "released_rollout_batch": 120000,
+  "epochs_per_transition": 15,
+  "source_sha256": {
+    "outputs/hsp_ego_biased18_20261210/preflight_002/metrics.jsonl": "80d439b0f5db05736815f1e0b4bdb58432aa10d2f96c5265073a98a8f6393ce7",
+    "outputs/hsp_ego_biased18_20261210/train_001/metrics.jsonl": "5727c10d6d881b24cb7564447c9e46f5a95ca1e18049016c9762759ac9a53c4e",
+    "outputs/hsp_ego_biased18_20261210/train_002/metrics.jsonl": "b03125a639f9259ad2db558934854c2c7b50e3f58263216e06cb8812c67e2e13",
+    "outputs/hsp_ego_biased18_20261210/preflight_002/protocol.json": "833acd01a3509dc9c38113c9d8c5afeee328672203515dad5a830931095360bc",
+    "outputs/hsp_ego_biased18_20261210/train_001/protocol.json": "833acd01a3509dc9c38113c9d8c5afeee328672203515dad5a830931095360bc",
+    "outputs/hsp_ego_biased18_20261210/train_002/protocol.json": "833acd01a3509dc9c38113c9d8c5afeee328672203515dad5a830931095360bc",
+    "outputs/hsp_ego_biased18_20261210/train_002/evaluation.json": "fa005e125b187536d602cb9704b9a35b40f90989c2e964964556f1cfbd2ca7ae",
+    "outputs/hsp_ego_biased18_20261210/train_002/status.json": "5870cd7d8145484b9f42b9aef8f098c3ecc9ac171579528dd71995febf8f494c",
+    "configs/hsp_ego_counter_circuit_biased18.json": "c94c5777a4ca849c8c413b79c95f06b652c38e757e1ec595a2bf7c15fee5cda6",
+    "hsp_gpu/ego_runner.py": "8fa6ece53174f2c34f909c9e500b6b4048b0d33530be7242c016a1f6d6faac39",
+    "third_party/HSP/hsp/scripts/hsp/s2/random3.sh": "772ee72c1c841c98a8976807c7e6b68c23a6bb845aa0fe2f6c725b48a16804d9"
+  },
+  "root_cause_established": false
+}
