@@ -7,6 +7,7 @@ The real environment and real CNN/GRU integration are tested by the launcher.
 from __future__ import annotations
 
 import unittest
+import json
 
 from flax import serialization
 import jax
@@ -16,6 +17,7 @@ import numpy as np
 from hsp_gpu.agents import ActionOutput, categorical_entropy, categorical_log_prob
 from hsp_gpu.ego_training import (
     FrozenPoolEgoTrainer, episode_assignments, partner_placement_totals, recurrent_chunks,
+    gather_recurrent_observations,
 )
 from hsp_gpu.training import PPOConfig
 from tests.test_hsp_training import TinyAgent, TinyEnvironment, all_equal
@@ -39,13 +41,18 @@ class TinyRecurrentAgent:
     def actor_step(self, params, obs, hidden, masks):
         flat = obs.reshape(obs.shape[:-3] + (2,))
         new_hidden = jnp.tanh(hidden * masks[..., None] + flat[..., :1])
-        logits = flat @ params["actor"]["w"] + new_hidden @ params["actor"]["rec"]
+        # Match the production CNN/GRU precision contract. Default matmul can
+        # choose different reduced-precision kernels when partitioning changes
+        # batch dimensions, obscuring the accumulation-equivalence question.
+        logits = (jnp.matmul(flat, params["actor"]["w"], precision=jax.lax.Precision.HIGHEST)
+                  + jnp.matmul(new_hidden, params["actor"]["rec"], precision=jax.lax.Precision.HIGHEST))
         return logits, new_hidden
 
     def value(self, params, obs, hidden, masks):
         flat = obs.reshape(obs.shape[:-3] + (6,))
         new_hidden = jnp.tanh(hidden * masks[..., None] + flat[..., :1])
-        values = flat @ params["critic"]["w"] + new_hidden @ params["critic"]["rec"]
+        values = (jnp.matmul(flat, params["critic"]["w"], precision=jax.lax.Precision.HIGHEST)
+                  + jnp.matmul(new_hidden, params["critic"]["rec"], precision=jax.lax.Precision.HIGHEST))
         return values, new_hidden
 
     def act(self, params, obs, critic_obs, actor_h, critic_h, key, masks):
@@ -83,7 +90,8 @@ class HSPEgoTrainingTests(unittest.TestCase):
         if jax.default_backend() != "gpu":
             raise RuntimeError("Ego numerical tests require monitored physical GPU 2")
 
-    def make_trainer(self, *, env=None, shaping_horizon=1000, **settings):
+    def make_trainer(self, *, env=None, shaping_horizon=1000, gradient_accumulation_chunks=0,
+                     compact_rollout_observations=False, **settings):
         values = dict(num_envs=4, rollout_length=6, update_epochs=2, num_minibatches=2)
         values.update(settings)
         partner = TinyAgent()
@@ -91,7 +99,9 @@ class HSPEgoTrainingTests(unittest.TestCase):
         pool = jax.tree.map(lambda *items: jnp.stack(items), *actors)
         return FrozenPoolEgoTrainer(TinyRecurrentAgent(), partner, env or TinyEnvironment(),
                                     PPOConfig(**values), pool, shaping_horizon=shaping_horizon,
-                                    recurrent_chunk_length=2)
+                                    recurrent_chunk_length=2,
+                                    gradient_accumulation_chunks=gradient_accumulation_chunks,
+                                    compact_rollout_observations=compact_rollout_observations)
 
     def test_episode_identity_and_masks_survive_rollout_boundaries(self):
         trainer = self.make_trainer(rollout_length=4)
@@ -182,6 +192,279 @@ class HSPEgoTrainingTests(unittest.TestCase):
         self.assertTrue(all_equal(expected, actual))
         self.assertTrue(all_equal(expected_metrics, actual_metrics))
         self.assertEqual(int(actual.environment_steps), 32)
+
+    def test_partition_gradients_preserve_full_batch_update_and_value_norm(self):
+        """Partitioning must not increase Adam/ValueNorm updates or change RNG."""
+        reference = self.make_trainer(env=DenseTinyEnvironment(), num_minibatches=1)
+        bounded = self.make_trainer(env=DenseTinyEnvironment(), num_minibatches=1,
+                                    gradient_accumulation_chunks=3)
+        expected = reference.initialize(jax.random.PRNGKey(31))
+        actual = expected
+
+        def differences(left_tree, right_tree):
+            left_paths, _ = jax.tree_util.tree_flatten_with_path(left_tree)
+            right_leaves = jax.tree.leaves(right_tree)
+            result = []
+            for (path, left), right in zip(left_paths, right_leaves, strict=True):
+                a, b = np.asarray(left), np.asarray(right)
+                delta = np.abs(a.astype(float) - b.astype(float))
+                worst = np.unravel_index(delta.argmax(), delta.shape) if delta.ndim else ()
+                result.append(dict(path=jax.tree_util.keystr(path), shape=list(a.shape),
+                                   maximum_absolute_difference=float(delta.max()),
+                                   reference_norm=float(np.linalg.norm(a.astype(float).reshape(-1))),
+                                   difference_norm=float(np.linalg.norm(delta.reshape(-1))),
+                                   worst_index=[int(index) for index in worst], reference_at_worst=float(a[worst]),
+                                   partitioned_at_worst=float(b[worst]),
+                                   matches_tolerance=bool(np.allclose(a, b, rtol=3e-5, atol=3e-6))))
+            return result
+
+        # Isolate one identical fixed rollout and exactly one optimizer step.
+        # First-step Adam moments start from zero, so mu / (1-beta1) recovers
+        # the post-clipping gradient and isolates reduction error from Adam's
+        # small-gradient sensitivity. This does not alter production optimizers.
+        fixed_reference = self.make_trainer(env=DenseTinyEnvironment(), num_minibatches=1, update_epochs=1)
+        fixed_partitioned = self.make_trainer(env=DenseTinyEnvironment(), num_minibatches=1, update_epochs=1,
+                                              gradient_accumulation_chunks=3)
+        following, trajectory, advantages, targets = jax.jit(reference._collect_rollout)(expected)
+        _, optimize_key = jax.random.split(following.rng)
+        fixed_a, metrics_a = jax.jit(fixed_reference._optimize_policy)(expected.train_state,
+            fixed_reference._optimization_batch(trajectory, advantages, targets), optimize_key)
+        fixed_b, metrics_b = jax.jit(fixed_partitioned._optimize_policy)(expected.train_state,
+            fixed_partitioned._optimization_batch(trajectory, advantages, targets), optimize_key)
+        jax.block_until_ready((fixed_a, fixed_b, metrics_a, metrics_b))
+
+        def first_step_gradients(policy, metrics):
+            result = {}
+            for side in ("actor", "critic"):
+                optimizer = getattr(policy, f"{side}_opt_state")
+                moments = [node for node in jax.tree.leaves(optimizer,
+                    is_leaf=lambda node: hasattr(node, "mu") and hasattr(node, "nu"))
+                    if hasattr(node, "mu") and hasattr(node, "nu")]
+                self.assertEqual(len(moments), 1)
+                self.assertEqual(int(moments[0].count), 1)
+                unclip = max(float(metrics[f"{side}_grad_norm"]) / reference.config.max_grad_norm, 1.)
+                result[side] = jax.tree.map(lambda mu: np.asarray(mu) / .1 * unclip, moments[0].mu)
+            return result
+
+        diagnostics = dict(kind="fixed_batch_gradient_and_continuation_equivalence",
+                           fixture_matmul_precision="HIGHEST (matches production CNN/GRU)",
+                           tolerances=dict(rtol=3e-5, atol=3e-6),
+                           fixed_batch_single_step_state=differences(fixed_a, fixed_b),
+                           fixed_batch_single_step_gradients=differences(
+                               first_step_gradients(fixed_a, metrics_a), first_step_gradients(fixed_b, metrics_b)),
+                           fixed_batch_metrics={side: {key: float(value) for key, value in values.items()}
+                                                for side, values in (("reference", metrics_a), ("partitioned", metrics_b))},
+                           updates=[])
+        failures = []
+        for update in range(1, 4):
+            expected, left_metrics = reference.update(expected)
+            actual, right_metrics = bounded.update(actual)
+            jax.block_until_ready((expected, actual, left_metrics, right_metrics))
+            state_differences = differences(expected, actual)
+            metric_differences = differences(left_metrics, right_metrics)
+            exceeded = [item for item in state_differences + metric_differences if not item["matches_tolerance"]]
+            failures.extend(dict(update=update, **item) for item in exceeded)
+            exact_fields = {}
+            for field in ("rng", "environment_steps", "partner_indices", "role_flip"):
+                exact_fields[field] = bool(np.array_equal(getattr(expected, field), getattr(actual, field)))
+            exact_fields["value_norm"] = all_equal(expected.train_state.value_norm, actual.train_state.value_norm)
+            failures.extend(dict(update=update, path=field, bitwise_equal=False)
+                            for field, equal in exact_fields.items() if not equal)
+            diagnostics["updates"].append(dict(update=update, state=state_differences,
+                                                metrics=metric_differences, exact_fields=exact_fields))
+        print("HSP_GRADIENT_EQUIVALENCE_DIAGNOSTICS=" + json.dumps(diagnostics, allow_nan=False), flush=True)
+        self.assertFalse(failures, json.dumps(failures, allow_nan=False))
+
+    def test_compact_storage_restores_fractional_critic_ids_without_quantization(self):
+        reference = self.make_trainer(env=DenseTinyEnvironment(), num_minibatches=1,
+                                      gradient_accumulation_chunks=3)
+        compact = self.make_trainer(env=DenseTinyEnvironment(), num_minibatches=1,
+                                    gradient_accumulation_chunks=3, compact_rollout_observations=True)
+        state = reference.initialize(jax.random.PRNGKey(33))
+        _, trajectory, _, _ = jax.jit(compact._collect_rollout)(state)
+        self.assertEqual(trajectory.observations.dtype, jnp.uint8)
+        self.assertEqual(trajectory.critic_observations.dtype, jnp.uint8)
+        self.assertEqual(trajectory.critic_observations.shape[-1], 4)
+        expected, left_metrics = reference.update(state)
+        actual, right_metrics = compact.update(state)
+        jax.block_until_ready((expected, actual, left_metrics, right_metrics))
+        self.assertEqual(float(right_metrics["observation_storage_max_error"]), 0)
+        for left, right in zip(jax.tree.leaves(expected), jax.tree.leaves(actual), strict=True):
+            np.testing.assert_allclose(left, right, rtol=3e-5, atol=3e-6)
+        np.testing.assert_allclose(right_metrics["partner_shaping_return_sums"],
+                                   right_metrics["partner_training_return_sums"] - right_metrics["partner_task_return_sums"])
+        self.assertAlmostEqual(float(right_metrics["completed_episode_shaping_return_mean"]),
+                               float(right_metrics["partner_shaping_return_sums"].sum()) /
+                               float(right_metrics["completed_episodes"]), places=5)
+
+    def test_partition_size_must_divide_existing_minibatch(self):
+        with self.assertRaisesRegex(ValueError, "gradient_accumulation_chunks"):
+            self.make_trainer(gradient_accumulation_chunks=5)
+
+    def test_lazy_observation_gather_preserves_noncontiguous_chunks_and_environment_order(self):
+        # Three environments and four chunks per environment; select across
+        # both boundaries in a nonmonotonic order, preserving channel content.
+        observations = jnp.arange(8 * 3 * 2 * 2 * 2).reshape(8, 3, 2, 2, 2)
+        selected = jnp.array([7, 0, 11, 4], jnp.int32)
+        gathered = jax.jit(lambda value: gather_recurrent_observations(value, selected, 2))(observations)
+        np.testing.assert_array_equal(gathered, recurrent_chunks(observations, 2)[:, selected])
+        compact = self.make_trainer(num_minibatches=1, gradient_accumulation_chunks=3,
+                                    compact_rollout_observations=True)
+        state = compact.initialize(jax.random.PRNGKey(35))
+        _, trace, advantages, targets = jax.jit(compact._collect_rollout)(state)
+        batch = compact._optimization_batch(trace, advantages, targets)
+        self.assertEqual(batch.observations.shape[:2], (6, 4))
+        self.assertEqual(batch.critic_observations.shape[:2], (6, 4))
+        self.assertEqual(batch.actions.shape[:2], (2, 12))
+
+    def test_production_cnn_gru_compact_partition_preserves_small_fixed_seed_update(self):
+        """Real 32/64/32 CNN + GRU64 and native GPU game; only 20 transitions."""
+        from hsp_gpu.agents import AgentConfig, HSPAgent
+        from hsp_gpu.ego_agents import RecurrentHSPAgent
+        from hsp_gpu.environment import HSPEnvironment
+
+        environment = HSPEnvironment(horizon=400)
+        architecture = AgentConfig(hidden_size=64, conv_features=(32, 64, 32))
+        agent = RecurrentHSPAgent(architecture, environment.obs_shape, environment.action_dim)
+        partner = HSPAgent(architecture, environment.obs_shape, environment.action_dim)
+        actors = [partner.init(jax.random.PRNGKey(200 + index))["actor"] for index in range(2)]
+        pool = jax.tree.map(lambda *values: jnp.stack(values), *actors)
+        config = PPOConfig(num_envs=2, rollout_length=10, update_epochs=1, num_minibatches=1)
+        full = FrozenPoolEgoTrainer(agent, partner, environment, config, pool, recurrent_chunk_length=10)
+        bounded = FrozenPoolEgoTrainer(agent, partner, environment, config, pool, recurrent_chunk_length=10,
+                                       gradient_accumulation_chunks=1, compact_rollout_observations=True)
+        initial = full.initialize(jax.random.PRNGKey(37))
+        expected, metrics_a = full.update(initial)
+        actual, metrics_b = bounded.update(initial)
+        jax.block_until_ready((expected, actual, metrics_a, metrics_b))
+        left_paths, _ = jax.tree_util.tree_flatten_with_path((expected, metrics_a))
+        right_leaves = jax.tree.leaves((actual, metrics_b))
+        differences = []
+        for (path, left), right in zip(left_paths, right_leaves, strict=True):
+            a, b = np.asarray(left), np.asarray(right)
+            delta = np.abs(a.astype(float) - b.astype(float))
+            differences.append(dict(path=jax.tree_util.keystr(path), shape=list(a.shape),
+                                    maximum_absolute_difference=float(delta.max()),
+                                    matches_tolerance=bool(np.allclose(a, b, rtol=3e-5, atol=3e-6))))
+        norm_comparison = {field: dict(reference=float(getattr(expected.train_state.value_norm, field)),
+                                       partitioned=float(getattr(actual.train_state.value_norm, field)))
+                           for field in ("mean", "mean_square", "debias")}
+        for record in norm_comparison.values():
+            record["absolute_difference"] = abs(record["reference"] - record["partitioned"])
+        moment_deltas = {field: norm_comparison[field]["absolute_difference"] / (1 - config.value_norm_beta)
+                         for field in ("mean", "mean_square")}
+        print("HSP_PRODUCTION_EQUIVALENCE_DIAGNOSTICS=" + json.dumps(dict(
+            environment="Counter Circuit GPU adapter, horizon 400", parallel_environments=2,
+            rollout_steps=10, epochs=1, architecture="CNN32/64/32_GRU64", differences=differences),
+            allow_nan=False), flush=True)
+        print("HSP_PRODUCTION_VALUENORM_DIAGNOSTICS=" + json.dumps(dict(
+            value_norm=norm_comparison, implied_first_batch_target_moment_differences=moment_deltas,
+            interpretation="Mean/second-moment reductions use float32 numerical tolerance; debias and optimizer counts must be exact.",
+            tolerances=dict(rtol=3e-5, atol=3e-6)), allow_nan=False), flush=True)
+        if any(not item["matches_tolerance"] for item in differences):
+            print("HSP_PRODUCTION_FIXED_BATCH_DIAGNOSTICS=" + json.dumps(
+                production_fixed_batch_diagnostic(full, bounded, initial, expected, actual, metrics_a, metrics_b),
+                allow_nan=False), flush=True)
+        self.assertFalse([item for item in differences if not item["matches_tolerance"]])
+        for field in ("rng", "environment_steps", "update_count", "partner_indices", "role_flip", "partner_episode_counts"):
+            np.testing.assert_array_equal(getattr(expected, field), getattr(actual, field))
+        for field in ("env_state", "observations"):
+            self.assertTrue(all_equal(getattr(expected, field), getattr(actual, field)))
+        # Fused float32 reductions can differ by a few ulps; the general tree
+        # comparison above already checks both moment values at the unchanged
+        # numerical tolerance. Debias detects unintended extra norm updates.
+        np.testing.assert_array_equal(expected.train_state.value_norm.debias, actual.train_state.value_norm.debias)
+        for policy in (expected.train_state, actual.train_state):
+            for side in ("actor", "critic"):
+                moments = [node for node in jax.tree.leaves(getattr(policy, f"{side}_opt_state"),
+                    is_leaf=lambda node: hasattr(node, "mu") and hasattr(node, "nu"))
+                    if hasattr(node, "mu") and hasattr(node, "nu")]
+                self.assertEqual(len(moments), 1)
+                self.assertEqual(int(moments[0].count), 1)
+        self.assertEqual(float(metrics_b["observation_storage_max_error"]), 0.)
+
+
+def production_fixed_batch_diagnostic(full, bounded, initial, expected, actual, metrics_a, metrics_b):
+    """Failure-only probe: preserve the original assertions and production code."""
+    from hsp_gpu.ego_training import RecurrentBatch
+
+    def compare(a, b):
+        records = []
+        paths, _ = jax.tree_util.tree_flatten_with_path(a)
+        for (path, left), right in zip(paths, jax.tree.leaves(b), strict=True):
+            left, right = np.asarray(left), np.asarray(right)
+            delta = left.astype(float) - right.astype(float)
+            records.append(dict(path=jax.tree_util.keystr(path), shape=list(left.shape),
+                max_abs=float(np.max(np.abs(delta))), left_norm=float(np.linalg.norm(left.astype(float))),
+                right_norm=float(np.linalg.norm(right.astype(float))),
+                equal=bool(np.array_equal(left, right))))
+        return records
+
+    following, trace, advantages, targets = jax.jit(full._collect_rollout)(initial)
+    _, compact_trace, compact_advantages, compact_targets = jax.jit(bounded._collect_rollout)(initial)
+    batch = full._optimization_batch(trace, advantages, targets)
+    _, optimize_key = jax.random.split(following.rng)
+    _, permutation_key = jax.random.split(optimize_key)
+    order = jax.random.permutation(permutation_key, batch.actions.shape[1])
+    batch = RecurrentBatch(*(getattr(batch, name)[:, order] for name in (
+        "observations", "critic_observations", "actions", "old_log_probs", "old_normalized_values",
+        "advantages", "targets", "masks")), batch.actor_hidden[order], batch.critic_hidden[order], None)
+
+    def select(data, index):
+        return RecurrentBatch(*(getattr(data, name)[:, index:index+1] for name in (
+            "observations", "critic_observations", "actions", "old_log_probs", "old_normalized_values",
+            "advantages", "targets", "masks")), data.actor_hidden[index:index+1],
+            data.critic_hidden[index:index+1], None)
+
+    def loss_from_logits(logits, data):
+        log_ratio = categorical_log_prob(logits, data.actions) - data.old_log_probs
+        ratio = jnp.exp(log_ratio)
+        surrogate = jnp.minimum(ratio * data.advantages,
+            jnp.clip(ratio, 1-full.config.clip_epsilon, 1+full.config.clip_epsilon) * data.advantages)
+        return -surrogate.mean() - full.config.entropy_coefficient * categorical_entropy(logits).mean()
+
+    def actor_loss(params, data):
+        logits, _ = full.agent.actor_sequence({"actor": params}, data.observations, data.actor_hidden, data.masks)
+        return loss_from_logits(logits, data), logits
+
+    gradient = jax.jit(jax.value_and_grad(actor_loss, has_aux=True))
+    left = gradient(initial.train_state.actor_params, batch)
+    pieces = [select(batch, index) for index in range(batch.actions.shape[1])]
+    right = [gradient(initial.train_state.actor_params, piece) for piece in pieces]
+    jax.block_until_ready((left, right))
+    split_gradients = jax.tree.map(lambda *values: sum(values)/len(values), *(item[1] for item in right))
+    split_logits = jnp.concatenate([item[0][1] for item in right], axis=1)
+    logits_gradient = jax.jit(jax.grad(loss_from_logits))
+    full_logit_gradient = logits_gradient(left[0][1], batch)
+    split_logit_gradient = jnp.concatenate([
+        logits_gradient(item[0][1], piece)/len(pieces) for item, piece in zip(right, pieces)], axis=1)
+
+    def recovered_gradient(state, metrics):
+        optimizer = state.train_state.actor_opt_state
+        moments = [node for node in jax.tree.leaves(optimizer,
+            is_leaf=lambda node: hasattr(node, "mu") and hasattr(node, "nu"))
+            if hasattr(node, "mu") and hasattr(node, "nu")][0]
+        unclip = max(float(metrics["actor_grad_norm"])/full.config.max_grad_norm, 1.)
+        return jax.tree.map(lambda mu: mu/.1*unclip, moments.mu)
+
+    trace_fields = ("actions", "log_probs", "normalized_values", "values", "rewards", "actor_hidden", "masks")
+    return dict(
+        update_metrics={side: {key: float(values[key]) for key in (
+            "actor_grad_norm", "policy_loss", "entropy", "advantage_mean", "advantage_std")}
+            for side, values in (("full", metrics_a), ("partitioned", metrics_b))},
+        rollout=compare({name: getattr(trace, name) for name in trace_fields},
+                        {name: getattr(compact_trace, name) for name in trace_fields}),
+        advantages=compare(advantages, compact_advantages), targets=compare(targets, compact_targets),
+        fixed_batch_logits=compare(left[0][1], split_logits),
+        fixed_batch_logit_gradient=compare(full_logit_gradient, split_logit_gradient),
+        fixed_batch_actor_gradient=compare(left[1], split_gradients),
+        full_update_vs_fixed_gradient=compare(recovered_gradient(expected, metrics_a), left[1]),
+        partitioned_update_vs_fixed_gradient=compare(recovered_gradient(actual, metrics_b), split_gradients),
+        input_actions=np.asarray(batch.actions).tolist(),
+        normalized_advantages=np.asarray(batch.advantages).tolist(),
+        full_logit_gradient=np.asarray(full_logit_gradient).tolist(),
+        split_logit_gradient=np.asarray(split_logit_gradient).tolist(),
+    )
 
 
 if __name__ == "__main__":

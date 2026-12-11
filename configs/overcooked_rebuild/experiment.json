@@ -1,0 +1,134 @@
+{
+  "format": "overcooked-rebuild-v1",
+  "layout": "random3",
+  "environment": "existing_gpu_port",
+  "upstream_commit": "79be728dafaa6217cc15d285525bb4dc149bdeda",
+  "original_ego_config": "configs/hsp_ego_counter_circuit_biased18.json",
+  "reused_biased_pool": "outputs/hsp_population_20261209/selected/selected_pool.json",
+  "ego_configs": [
+    "configs/overcooked_rebuild/ego_biased18_300_seed1.json",
+    "configs/overcooked_rebuild/ego_biased18_64_fallback_seed1.json",
+    "configs/overcooked_rebuild/ego_hsp_300_seed1.json",
+    "configs/overcooked_rebuild/ego_hsp_64_fallback_seed1.json",
+    "configs/overcooked_rebuild/ego_hsp_300_seed2.json",
+    "configs/overcooked_rebuild/ego_hsp_64_fallback_seed2.json",
+    "configs/overcooked_rebuild/ego_hsp_300_seed3.json",
+    "configs/overcooked_rebuild/ego_hsp_64_fallback_seed3.json",
+    "configs/overcooked_rebuild/ego_mep_300_seed1.json",
+    "configs/overcooked_rebuild/ego_mep_64_fallback_seed1.json",
+    "configs/overcooked_rebuild/ego_mep_300_seed2.json",
+    "configs/overcooked_rebuild/ego_mep_64_fallback_seed2.json",
+    "configs/overcooked_rebuild/ego_mep_300_seed3.json",
+    "configs/overcooked_rebuild/ego_mep_64_fallback_seed3.json",
+    "configs/overcooked_rebuild/ego_fcp_300_seed1.json",
+    "configs/overcooked_rebuild/ego_fcp_64_fallback_seed1.json",
+    "configs/overcooked_rebuild/ego_fcp_300_seed2.json",
+    "configs/overcooked_rebuild/ego_fcp_64_fallback_seed2.json",
+    "configs/overcooked_rebuild/ego_fcp_300_seed3.json",
+    "configs/overcooked_rebuild/ego_fcp_64_fallback_seed3.json"
+  ],
+  "scientific_target_steps": 100000000,
+  "shaping_horizon": 100000000,
+  "step_accounting": "joint environment transitions; truncate to full rollout updates as in released S2",
+  "diagnostic": {
+    "preferred_config": "configs/overcooked_rebuild/ego_biased18_300_seed1.json",
+    "fallback_config": "configs/overcooked_rebuild/ego_biased18_64_fallback_seed1.json",
+    "requested_steps": 20000000,
+    "preferred_updates": 166,
+    "preferred_actual_steps": 19920000,
+    "fallback_updates": 781,
+    "fallback_actual_steps": 19993600,
+    "shaping_horizon_unchanged": true,
+    "provisional_success_rate_target": 0.7,
+    "success_definition": "at least one soup delivery within 400 steps",
+    "target_interpretation": "Operational target for frozen training-partner evaluation, not a matched comparison with another partner-specific model and not proof of causation.",
+    "stability_requirement": "Inspect per-partner/seat validation trajectories and late decline before approving full training; reaching 70% once is insufficient.",
+    "automatic_promotion": false,
+    "matched_control_config": "configs/overcooked_rebuild/ego_biased18_8_matched_seed1.json",
+    "matched_control_updates": 6225,
+    "matched_control_actual_steps": 19920000,
+    "matched_control_automatic_launch": false,
+    "causal_interpretation": "The historical 8-environment run used the earlier convolution backward execution. A matched 8-environment rerun is required before attributing a difference solely to rollout size.",
+    "promotion_reason": "A single-seed diagnostic or a two-setting fallback cannot establish the cause; inspect validation, numerical and observation-sensitivity evidence first."
+  },
+  "populations": {
+    "mep": {
+      "members": 12,
+      "steps_per_member": 10000000,
+      "num_envs": 100,
+      "population_entropy_coefficient": 0.01,
+      "total_joint_environment_steps": 120000000,
+      "checkpoints": [
+        "init",
+        "mid",
+        "final"
+      ]
+    },
+    "fcp": {
+      "members": 12,
+      "steps_per_member": 10000000,
+      "num_envs": 100,
+      "total_joint_environment_steps": 120000000,
+      "checkpoints": [
+        "init",
+        "mid",
+        "final"
+      ]
+    },
+    "hsp_pool": "18 reused biased + MEP members 1..6 x three checkpoints",
+    "mep_pool": "MEP members 1..12 x three checkpoints",
+    "fcp_pool": "self-play members 1..12 x three checkpoints",
+    "mep_init_rule": "First upstream population save: member 1 after one update, other members at zero updates; untrained snapshots have no measured training return.",
+    "fcp_init_rule": "Earliest saved post-update checkpoint for each independently trained self-play member.",
+    "mid_rule": "locate half the final return in the complete training-return history, then choose the nearest checkpoint saved on the released candidate cadence; never use test partners for selection"
+  },
+  "formal_ego": {
+    "methods": [
+      "hsp",
+      "mep",
+      "fcp"
+    ],
+    "seeds": [
+      1,
+      2,
+      3
+    ],
+    "preferred_updates": 833,
+    "preferred_actual_steps": 99960000,
+    "fallback_updates": 3906,
+    "fallback_actual_steps": 99993600,
+    "same_execution_mode_across_methods": true
+  },
+  "evaluation": {
+    "heldout_sp_members": 6,
+    "heldout_seeds": [
+      11001,
+      11002,
+      11003,
+      11004,
+      11005,
+      11006
+    ],
+    "heldout_checkpoint": "final",
+    "heldout_sp_steps_per_member": 10000000,
+    "official_script_partners": "Require GPU adapters and parity checks before enabling; never substitute new heuristics silently.",
+    "episodes_per_partner_per_ego_seat": 100,
+    "report_seats_separately": true,
+    "best_response_steps_per_partner": 10000000,
+    "best_response_interpretation": "trained response reference, not proven optimal; verify learning and report zero/invalid denominators",
+    "retain_training_partner_evaluation": true,
+    "validation_seed": 20001,
+    "final_evaluation_seed": 30001
+  },
+  "parity": {
+    "required_before_published_score_comparison": true,
+    "native_observations_equivalent": false,
+    "reason": "26-channel HWC GPU observations versus official old 20-channel WHC observations"
+  },
+  "gpu": {
+    "physical_index": 2,
+    "reuse_existing_shared_budget": true,
+    "all_workers_monitored": true,
+    "stop_other_jobs": false
+  }
+}

@@ -35,7 +35,8 @@ def build_protocol(config_path):
     """Read-only provenance checks; no JAX, simulation or GPU initialization."""
     config_path = project_path(config_path)
     config = json.loads(config_path.read_text())
-    if (config["implementation"] != FORMAT or config["stage"] != "ego_on_frozen_hsp_s1_biased18"
+    if (config["implementation"] != FORMAT or config["stage"] not in
+            ("ego_on_frozen_hsp_s1_biased18", "ego_on_frozen_overcooked_population", "response_on_heldout_partner")
             or config["layout"] != "random3" or config["horizon"] != 400):
         raise ValueError("Unsupported ego implementation, stage or environment")
     if (config["partner_sampling"] != "uniform_per_episode" or config["partner_action_selection"] != "stochastic"
@@ -43,12 +44,17 @@ def build_protocol(config_path):
         raise ValueError("Unsupported partner sampling, inference or privileged critic convention")
     ppo = config["ppo"]
     steps_per_update = ppo["num_envs"] * ppo["rollout_length"]
-    if (config["total_environment_steps"] <= 0 or config["total_environment_steps"] % steps_per_update
+    rounding = config.get("budget_rounding", "exact")
+    if (rounding not in ("exact", "floor_full_rollouts")
+            or config["total_environment_steps"] < steps_per_update
+            or rounding == "exact" and config["total_environment_steps"] % steps_per_update
             or ppo["rollout_length"] % config["recurrent_chunk_length"]
             or config["checkpoint_interval"] < 1 or config["shaping_horizon"] <= 0):
         raise ValueError("Invalid training/chunk/checkpoint budget")
     pool_path = project_path(ROOT / config["selected_pool"])
     pool = json.loads(pool_path.read_text())
+    if pool.get("format") == "hsp-gpu-frozen-pool-v1":
+        return build_population_protocol(config_path, config, pool_path)
     if (pool["format"] != "hsp-gpu-selected-biased-pool-v1" or pool["count"] != config["partner_count"]
             or len(pool["teammates"]) != pool["count"] or pool["includes_mep"]):
         raise ValueError("This experiment requires the selected biased-only pool")
@@ -88,18 +94,48 @@ def build_protocol(config_path):
                 source_sha256={str(path): sha256(path) for path in sources})
 
 
+def build_population_protocol(config_path, config, pool_path):
+    """Validate generated baseline pools without importing GPU frameworks."""
+    from hsp_gpu.population_manifest import validate_frozen_pool
+    validated = validate_frozen_pool(pool_path)
+    # The population module supplies checksummed actors in evaluator order.
+    pool = validated["pool"]
+    if pool.get("purpose") == "heldout_self_play" and config.get("stage") != "response_on_heldout_partner":
+        raise ValueError("Held-out evaluation partners cannot become a baseline ego training pool")
+    if pool["count"] != config["partner_count"]:
+        raise ValueError("Frozen population size differs from ego configuration")
+    if config["stage"] == "response_on_heldout_partner" and (
+            pool["count"] != 1 or pool.get("purpose") != "response_reference"):
+        raise ValueError("Response training requires an explicitly isolated single-partner pool")
+    if pool.get("purpose") == "response_reference" and config["stage"] != "response_on_heldout_partner":
+        raise ValueError("Response-reference partners cannot enter baseline ego training")
+    sources = sorted((ROOT / "hsp_gpu").glob("*.py")) + [Path(__file__).resolve(),
+               ROOT / "scripts/gpu2_monitor.py", ROOT / "scripts/run_nest_experiment1.py",
+               ROOT / "scripts/hsp-env.sh", ROOT / "requirements-hsp-gpu-env-lock.txt"]
+    return dict(format=FORMAT, configuration=config,
+                partner_seeds=[p["seed"] for p in validated["partners"]],
+                partners=validated["partners"], partner_architecture=validated["partner_architecture"],
+                input_sha256={str(config_path): sha256(config_path), **validated["input_sha256"]},
+                source_sha256={str(path): sha256(path) for path in sources})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("--config", type=Path, default=ROOT / "configs/hsp_ego_counter_circuit_biased18.json")
-    parser.add_argument("--action", choices=("check", "train"), default="train")
+    parser.add_argument("--action", choices=("check", "test", "profile", "train"), default="train")
     parser.add_argument("--updates", type=int, help="Cumulative segment endpoint; does not alter the scientific target")
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--expected-peak-mib", type=int, default=1536)
     parser.add_argument("--allocator-overhead-mib", type=int, default=768)
     parser.add_argument("--check-inputs", action="store_true")
+    parser.add_argument("--test-patterns", nargs="+", help="GPU test modules for --action test only")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.test_patterns and (args.action != "test" or any(
+            not p.startswith("test_") or not p.endswith(".py") or "/" in p or "\\" in p
+            for p in args.test_patterns)):
+        parser.error("Use project test_*.py module names with --action test")
     args.run_dir = project_path(args.run_dir)
     args.run_dir.relative_to(ROOT / "outputs")
     if args.run_dir == ROOT / "outputs":
@@ -132,6 +168,8 @@ def main():
                    "--allocator-overhead-mib", str(args.allocator_overhead_mib)]
         if args.resume is not None:
             command += ["--resume", str(args.resume)]
+        if args.test_patterns:
+            command += ["--test-patterns", *args.test_patterns]
         from scripts.gpu2_monitor import run_monitored
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         try:
@@ -144,9 +182,12 @@ def main():
     if json.loads((args.run_dir / "protocol.json").read_text()) != protocol:
         raise ValueError("Sources or inputs changed between admission and GPU worker startup")
     try:
+        from hsp_gpu.execution import configure_execution, execution_provenance
+        flags = configure_execution(protocol["configuration"])
         from scripts.run_nest_experiment1 import initialize_gpu
         jax, gpu = initialize_gpu(allocator_overhead_mib=args.allocator_overhead_mib)
         atomic_json(args.run_dir / "gpu.json", gpu)
+        atomic_json(args.run_dir / "execution.json", execution_provenance(protocol["configuration"], flags))
         with jax.default_device(jax.devices("gpu")[0]):
             from hsp_gpu.ego_runner import run
             run(args.run_dir, args, protocol)

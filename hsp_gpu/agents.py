@@ -23,6 +23,7 @@ from typing import Any, Mapping, NamedTuple
 from flax import linen as nn
 import jax
 import jax.numpy as jnp
+from .deterministic_conv import deterministic_conv_general_dilated
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ class _CNNHead(nn.Module):
             x = nn.Conv(features, (3, 3), strides=(1, 1), padding=((1, 1), (1, 1)),
                         kernel_init=kernel_init, bias_init=nn.initializers.zeros,
                         precision=jax.lax.Precision.HIGHEST,
+                        conv_general_dilated=deterministic_conv_general_dilated,
                         name=f"conv_{index}")(x)
             x = _activation(self.config.activation, x)
         # Match the author's NCHW flatten ordering after the NHWC convolutions.
@@ -120,7 +122,13 @@ def categorical_log_prob(logits, actions):
     actions = jnp.asarray(actions, dtype=jnp.int32)
     if actions.shape != logits.shape[:-1]:
         raise ValueError(f"Action shape {actions.shape} does not match logits {logits.shape}")
-    return jnp.take_along_axis(jax.nn.log_softmax(logits), actions[..., None], axis=-1)[..., 0]
+    # Avoid the observed incorrect gather/scatter derivative for [T, 1, A]
+    # on this pinned GPU backend. This selects the identical log-softmax entry
+    # with an elementwise mask; where also avoids 0 * -inf for masked actions.
+    selected = jax.nn.one_hot(actions, logits.shape[-1], dtype=jnp.bool_)
+    value = jnp.where(selected, jax.nn.log_softmax(logits), 0.).sum(axis=-1)
+    valid = (actions >= 0) & (actions < logits.shape[-1])
+    return jnp.where(valid, value, jnp.nan)
 
 
 def categorical_entropy(logits):

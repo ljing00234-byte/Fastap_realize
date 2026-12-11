@@ -86,7 +86,7 @@ class RecurrentEgoEvaluator:
 
 
 def evaluate_ego(ego_agent, ego_params, partner_agent, partner_actor_params, partner_seeds,
-                 *, seed=10001, episodes_per_placement=32, chunk_size=4):
+                 *, seed=10001, episodes_per_placement=32, chunk_size=4, evaluator=None):
     """Evaluate a recurrent ego with a stacked actor-only frozen partner tree.
 
     ``partner_actor_params`` leaves have leading dimension K. The same
@@ -104,7 +104,10 @@ def evaluate_ego(ego_agent, ego_params, partner_agent, partner_actor_params, par
     leaves = jax.tree.leaves(partner_actor_params)
     if not leaves or any(value.shape[0] != len(partner_seeds) for value in leaves):
         raise ValueError("Partner actor tree must be stacked in partner_seeds order")
-    evaluator = RecurrentEgoEvaluator(ego_agent, partner_agent)
+    if evaluator is None:
+        evaluator = RecurrentEgoEvaluator(ego_agent, partner_agent)
+    elif evaluator.ego is not ego_agent or evaluator.partner is not partner_agent:
+        raise ValueError("A reusable evaluator must own these exact agent instances")
     started = time.monotonic()
     chunk_size = min(chunk_size, episodes_per_placement)
     report = dict(format="hsp-gpu-recurrent-ego-evaluation-v1", seed=int(seed),

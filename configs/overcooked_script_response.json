@@ -1,0 +1,61 @@
+{
+  "seed": 1,
+  "horizon": 400,
+  "shaping_horizon": 100000000,
+  "recurrent_chunk_length": 10,
+  "agent": {
+    "hidden_size": 64,
+    "conv_features": [
+      32,
+      64,
+      32
+    ],
+    "activation": "relu",
+    "policy_gain": 0.01,
+    "layer_norm_epsilon": 1e-05,
+    "observation_scale": 1.0
+  },
+  "ppo": {
+    "num_envs": 300,
+    "rollout_length": 400,
+    "update_epochs": 15,
+    "num_minibatches": 1,
+    "learning_rate": 0.0005,
+    "critic_learning_rate": 0.0005,
+    "adam_epsilon": 1e-05,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "clip_epsilon": 0.2,
+    "entropy_coefficient": 0.01,
+    "value_coefficient": 1.0,
+    "max_grad_norm": 10.0,
+    "huber_delta": 10.0,
+    "use_value_norm": true,
+    "use_huber_loss": true,
+    "clip_value_loss": true,
+    "random_roles": true,
+    "shaping_factor": 1.0,
+    "value_norm_beta": 0.99999
+  },
+  "execution": {
+    "gradient_accumulation_chunks": 32,
+    "compact_rollout_observations": true,
+    "deterministic_kernels": true
+  },
+  "validation": {
+    "interval_updates": 16,
+    "episodes_per_placement": 8,
+    "seed": 20001,
+    "chunk_size": 4
+  },
+  "evaluation_seed": 30001,
+  "monitoring": {
+    "rolling_window_updates": 20
+  },
+  "checkpoint_interval": 16,
+  "implementation": "overcooked-script-response-v1",
+  "total_environment_steps": 10000000,
+  "final_eval_episodes_per_placement": 100,
+  "purpose": "empirical_response_to_one_verified_official_script",
+  "scope": "No claim of optimality; actor/critic/PPO unchanged, only the rollout partner is a stateful GPU script."
+}

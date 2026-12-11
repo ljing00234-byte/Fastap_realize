@@ -69,6 +69,7 @@ class EgoTrajectory:
     ego_placements: Any
     completed_task_returns: Any
     completed_training_returns: Any
+    observation_storage_error: Any
 
 
 @struct.dataclass
@@ -83,6 +84,7 @@ class RecurrentBatch:
     masks: Any
     actor_hidden: Any
     critic_hidden: Any
+    partner_indices: Any = None
 
 
 def episode_assignments(partner_indices, role_flip, dones, partner_key, role_key,
@@ -110,13 +112,27 @@ def recurrent_chunks(value, length):
     return value.swapaxes(0, 1).reshape((envs * (time // length), length) + value.shape[2:]).swapaxes(0, 1)
 
 
+def gather_recurrent_observations(value, chunk_indices, length):
+    """Gather [L, selected chunks, ...] directly from the [T, env, ...] rollout.
+
+    Chunk numbering is environment-major, exactly as ``recurrent_chunks``.
+    This avoids materializing a transposed copy of the entire image buffer.
+    """
+    chunks_per_environment = value.shape[0] // length
+    environments = chunk_indices // chunks_per_environment
+    starts = (chunk_indices % chunks_per_environment) * length
+    timesteps = starts[None, :] + jnp.arange(length)[:, None]
+    return value[timesteps, environments[None, :]]
+
+
 class FrozenPoolEgoTrainer:
     """One recurrent ego, frozen feed-forward partners, GPU-only numerical work."""
 
     def __init__(self, ego_agent, partner_agent, env, config: PPOConfig,
                  partner_actor_params, *, shaping_horizon=100_000_000,
                  recurrent_chunk_length=10, partner_policy_ids=None,
-                 success_return_threshold=20.0):
+                 success_return_threshold=20.0, gradient_accumulation_chunks=0,
+                 compact_rollout_observations=False):
         config.validate()
         if type(recurrent_chunk_length) is not int or recurrent_chunk_length < 1:
             raise ValueError("recurrent_chunk_length must be a positive integer")
@@ -125,6 +141,18 @@ class FrozenPoolEgoTrainer:
         chunks = config.steps_per_update // recurrent_chunk_length
         if chunks % config.num_minibatches:
             raise ValueError("Recurrent chunk count must divide into complete minibatches")
+        if (type(gradient_accumulation_chunks) is not int or gradient_accumulation_chunks < 0
+                or gradient_accumulation_chunks and
+                (chunks // config.num_minibatches) % gradient_accumulation_chunks):
+            raise ValueError("gradient_accumulation_chunks must divide each PPO minibatch, or be zero")
+        # An execution-only partition: advantages and ValueNorm use the full
+        # PPO batch; clipping and Adam happen once after all partition gradients
+        # are averaged. It does not create extra minibatches/optimizer updates.
+        self.gradient_accumulation_chunks = gradient_accumulation_chunks
+        self.lazy_trajectory_observations = bool(gradient_accumulation_chunks and config.num_minibatches == 1)
+        if type(compact_rollout_observations) is not bool:
+            raise ValueError("compact_rollout_observations must be boolean")
+        self.compact_rollout_observations = compact_rollout_observations
         if type(shaping_horizon) is not int or shaping_horizon < 0:
             raise ValueError("shaping_horizon must be a nonnegative integer")
         if isinstance(success_return_threshold, bool) or not math.isfinite(success_return_threshold):
@@ -223,12 +251,24 @@ class FrozenPoolEgoTrainer:
             features = role_order(info["features"], flip)
             rewards = task_reward + dense
             task_acc, training_acc = task_acc + task_reward, training_acc + rewards
+            if self.compact_rollout_observations:
+                # Native Overcooked planes are uint8 before the environment's
+                # float32 cast. IDs stay as indices and are restored only in
+                # the optimizer microbatch; fractional critic IDs are never
+                # quantized. Record roundtrip error to fail closed elsewhere.
+                stored_obs = observations.astype(jnp.uint8)
+                storage_error = jnp.max(jnp.abs(observations - stored_obs.astype(observations.dtype)))
+                actor_obs = stored_obs[:, 1]
+                critic_storage = jnp.concatenate((stored_obs[:, 1], stored_obs[:, 0]), axis=-1)
+            else:
+                actor_obs, critic_storage = observations[:, 1], critic_obs
+                storage_error = jnp.float32(0)
             transition = EgoTrajectory(
-                observations[:, 1], critic_obs, actor_h, critic_h, masks,
+                actor_obs, critic_storage, actor_h, critic_h, masks,
                 output.action, output.log_prob, output.value,
                 self._raw_values(output.value, state.train_state.value_norm), rewards,
                 done, task_reward, dense, features, partners, 1 - flip.astype(jnp.int32),
-                jnp.where(done, task_acc, 0.), jnp.where(done, training_acc, 0.))
+                jnp.where(done, task_acc, 0.), jnp.where(done, training_acc, 0.), storage_error)
             partners, flip = episode_assignments(partners, flip, done, partner_key, role_key,
                                                  self.pool_size, config.random_roles)
             return (key, next_env, next_obs, flip, partners, next_actor_h, next_critic_h,
@@ -255,27 +295,34 @@ class FrozenPoolEgoTrainer:
     def _optimization_batch(self, trajectory, advantages, targets):
         advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-5)
         chunk = lambda value: recurrent_chunks(value, self.recurrent_chunk_length)
-        return RecurrentBatch(chunk(trajectory.observations), chunk(trajectory.critic_observations),
+        observation = (lambda value: value) if self.lazy_trajectory_observations else chunk
+        return RecurrentBatch(observation(trajectory.observations), observation(trajectory.critic_observations),
                               chunk(trajectory.actions), chunk(trajectory.log_probs),
                               chunk(trajectory.normalized_values), chunk(advantages), chunk(targets),
                               chunk(trajectory.masks), chunk(trajectory.actor_hidden)[0],
-                              chunk(trajectory.critic_hidden)[0])
+                              chunk(trajectory.critic_hidden)[0],
+                              chunk(trajectory.partner_indices) if self.compact_rollout_observations else None)
 
     def _optimize_policy(self, policy, batch, key):
         config = self.config
         chunks = config.steps_per_update // self.recurrent_chunk_length
         chunks_per_minibatch = chunks // config.num_minibatches
 
-        def minibatch_step(current, data):
+        def minibatch_step(current, data, chunk_order=None):
+            # The one-minibatch execution path retains the unshuffled rollout
+            # and gathers only one gradient partition at a time. Targets are
+            # small: keep their original permutation/reduction order so the
+            # ValueNorm update still matches the ordinary PPO path.
+            ordered_targets = data.targets if chunk_order is None else data.targets[:, chunk_order]
             norm = current.value_norm
             if config.use_value_norm:
-                norm = update_value_norm(norm, data.targets, config.value_norm_beta)
-                value_targets = normalize_values(data.targets, norm, config.value_norm_epsilon,
+                norm = update_value_norm(norm, ordered_targets, config.value_norm_beta)
+                value_targets = normalize_values(ordered_targets, norm, config.value_norm_epsilon,
                                                   config.value_norm_variance_floor)
             else:
-                value_targets = data.targets
+                value_targets = ordered_targets
 
-            def actor_loss(actor_params):
+            def actor_loss(actor_params, data):
                 logits, _ = self.agent.actor_sequence(
                     {"actor": actor_params, "critic": current.critic_params}, data.observations,
                     data.actor_hidden, data.masks)
@@ -289,9 +336,17 @@ class FrozenPoolEgoTrainer:
                     policy_loss, entropy, ((ratio - 1) - log_ratio).mean(),
                     (jnp.abs(ratio - 1) > config.clip_epsilon).mean())
 
-            def critic_loss(critic_params):
+            def critic_loss(critic_params, data, value_targets):
+                critic_observations = data.critic_observations
+                if self.compact_rollout_observations:
+                    from .ego_agents import make_critic_observation
+                    channels = self.agent.observation_shape[-1]
+                    physical = critic_observations.astype(jnp.float32)
+                    critic_observations = make_critic_observation(
+                        physical[..., :channels], physical[..., channels:],
+                        self.partner_policy_ids[data.partner_indices], ego_id=-1.)
                 predicted, _ = self.agent.critic_sequence(
-                    {"actor": current.actor_params, "critic": critic_params}, data.critic_observations,
+                    {"actor": current.actor_params, "critic": critic_params}, critic_observations,
                     data.critic_hidden, data.masks)
                 clipped = data.old_normalized_values + jnp.clip(
                     predicted - data.old_normalized_values, -config.clip_epsilon, config.clip_epsilon)
@@ -309,9 +364,62 @@ class FrozenPoolEgoTrainer:
                 value_loss = losses.mean()
                 return config.value_coefficient * value_loss, value_loss
 
-            (_, (pg_loss, entropy, approx_kl, clip_fraction)), actor_grads = jax.value_and_grad(
-                actor_loss, has_aux=True)(current.actor_params)
-            (_, value_loss), critic_grads = jax.value_and_grad(critic_loss, has_aux=True)(current.critic_params)
+            actor_gradient = jax.value_and_grad(actor_loss, has_aux=True)
+            critic_gradient = jax.value_and_grad(critic_loss, has_aux=True)
+            if self.gradient_accumulation_chunks:
+                partition_size = self.gradient_accumulation_chunks
+                partitions = chunks_per_minibatch // partition_size
+
+                def partition_sequence(value):
+                    return value.reshape((self.recurrent_chunk_length, partitions, partition_size)
+                                         + value.shape[2:]).swapaxes(0, 1)
+
+                def partition_hidden(value):
+                    return value.reshape((partitions, partition_size) + value.shape[1:])
+
+                def accumulate(total, inputs):
+                    piece, piece_targets = inputs
+                    (_, actor_metrics), actor_grad = actor_gradient(current.actor_params, piece)
+                    (_, value_metric), critic_grad = critic_gradient(
+                        current.critic_params, piece, piece_targets)
+                    contribution = (actor_grad, critic_grad, actor_metrics, value_metric)
+                    return jax.tree.map(lambda a, b: a + b / partitions, total, contribution), None
+
+                zeros = (jax.tree.map(jnp.zeros_like, current.actor_params),
+                         jax.tree.map(jnp.zeros_like, current.critic_params),
+                         tuple(jnp.float32(0) for _ in range(4)), jnp.float32(0))
+                if chunk_order is not None:
+                    def gather_and_accumulate(total, inputs):
+                        indices, piece_targets = inputs
+                        def selected(name):
+                            value = getattr(data, name)
+                            if self.lazy_trajectory_observations and name in ("observations", "critic_observations"):
+                                return gather_recurrent_observations(value, indices, self.recurrent_chunk_length)
+                            return value[:, indices]
+                        piece = RecurrentBatch(
+                            *(selected(name) for name in (
+                                "observations", "critic_observations", "actions", "old_log_probs",
+                                "old_normalized_values", "advantages", "targets", "masks")),
+                            data.actor_hidden[indices], data.critic_hidden[indices],
+                            data.partner_indices[:, indices] if data.partner_indices is not None else None)
+                        return accumulate(total, (piece, piece_targets))
+
+                    accumulated, _ = jax.lax.scan(gather_and_accumulate, zeros,
+                        (chunk_order.reshape(partitions, partition_size), partition_sequence(value_targets)))
+                else:
+                    pieces = RecurrentBatch(
+                        *(partition_sequence(getattr(data, name)) for name in (
+                            "observations", "critic_observations", "actions", "old_log_probs",
+                            "old_normalized_values", "advantages", "targets", "masks")),
+                        partition_hidden(data.actor_hidden), partition_hidden(data.critic_hidden),
+                        partition_sequence(data.partner_indices) if data.partner_indices is not None else None)
+                    accumulated, _ = jax.lax.scan(accumulate, zeros,
+                                                  (pieces, partition_sequence(value_targets)))
+                actor_grads, critic_grads, (pg_loss, entropy, approx_kl, clip_fraction), value_loss = accumulated
+            else:
+                (_, (pg_loss, entropy, approx_kl, clip_fraction)), actor_grads = actor_gradient(
+                    current.actor_params, data)
+                (_, value_loss), critic_grads = critic_gradient(current.critic_params, data, value_targets)
             actor_updates, actor_opt_state = self.actor_optimizer.update(
                 actor_grads, current.actor_opt_state, current.actor_params)
             critic_updates, critic_opt_state = self.critic_optimizer.update(
@@ -329,6 +437,9 @@ class FrozenPoolEgoTrainer:
             current, key = carry
             key, permutation_key = jax.random.split(key)
             order = jax.random.permutation(permutation_key, chunks)
+            if config.num_minibatches == 1 and self.gradient_accumulation_chunks:
+                current, metrics = minibatch_step(current, batch, chunk_order=order)
+                return (current, key), metrics
 
             def sequence_minibatches(value):
                 return value[:, order].reshape(
@@ -342,7 +453,8 @@ class FrozenPoolEgoTrainer:
                 *(sequence_minibatches(getattr(batch, name)) for name in (
                     "observations", "critic_observations", "actions", "old_log_probs",
                     "old_normalized_values", "advantages", "targets", "masks")),
-                hidden_minibatches(batch.actor_hidden), hidden_minibatches(batch.critic_hidden))
+                hidden_minibatches(batch.actor_hidden), hidden_minibatches(batch.critic_hidden),
+                sequence_minibatches(batch.partner_indices) if batch.partner_indices is not None else None)
             current, metrics = jax.lax.scan(minibatch_step, current, minibatches)
             return (current, key), metrics
 
@@ -358,6 +470,8 @@ class FrozenPoolEgoTrainer:
             trajectory.partner_indices, trajectory.ego_placements, values, self.pool_size)
         completed = tally(trajectory.dones.astype(jnp.float32))
         task_sums = tally(trajectory.completed_task_returns)
+        training_sums = tally(trajectory.completed_training_returns)
+        shaping_sums = training_sums - task_sums
         successes = tally((trajectory.dones & (trajectory.completed_task_returns >= self.success_return_threshold)).astype(jnp.float32))
         state = state.replace(train_state=policy, rng=key, update_count=state.update_count + 1,
                               environment_steps=state.environment_steps + self.config.steps_per_update,
@@ -369,8 +483,11 @@ class FrozenPoolEgoTrainer:
                                       self.config.value_norm_variance_floor)
         metrics.update(update_count=state.update_count, environment_steps=state.environment_steps,
                        completed_episodes=episodes,
+                       observation_storage_max_error=trajectory.observation_storage_error.max(),
                        completed_episode_task_return_mean=trajectory.completed_task_returns.sum() / jnp.maximum(episodes, 1),
                        completed_episode_training_return_mean=trajectory.completed_training_returns.sum() / jnp.maximum(episodes, 1),
+                       completed_episode_shaping_return_mean=(trajectory.completed_training_returns.sum()
+                           - trajectory.completed_task_returns.sum()) / jnp.maximum(episodes, 1),
                        task_reward_mean=trajectory.base_rewards.mean(), training_reward_mean=trajectory.rewards.mean(),
                        task_component_mean=trajectory.base_rewards.mean(), dense_reward_mean=trajectory.dense_components.mean(),
                        shaping_factor=shaping_coefficient(self.config.shaping_factor,
@@ -379,6 +496,7 @@ class FrozenPoolEgoTrainer:
                        advantage_mean=advantages.mean(), advantage_std=advantages.std(),
                        value_norm_mean=mean, value_norm_variance=variance,
                        partner_episode_counts=completed, partner_task_return_sums=task_sums,
+                       partner_training_return_sums=training_sums, partner_shaping_return_sums=shaping_sums,
                        partner_success_counts=successes,
                        partner_step_counts=tally(jnp.ones_like(trajectory.base_rewards)),
                        cumulative_partner_episode_counts=state.partner_episode_counts,

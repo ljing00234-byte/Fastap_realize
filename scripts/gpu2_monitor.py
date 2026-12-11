@@ -118,6 +118,14 @@ def pending_allocations(processes):
     jaxaht_script = str(ROOT / "scripts/run_jaxaht.py").encode()
     hsp_probe_script = str(ROOT / "scripts/check_hsp_gpu_env.py").encode()
     hsp_train_script = str(ROOT / "scripts/run_hsp_gpu.py").encode()
+    hsp_ego_script = str(ROOT / "scripts/run_hsp_ego.py").encode()
+    oc_population_script = str(ROOT / "scripts/run_overcooked_population.py").encode()
+    oc_parity_script = str(ROOT / "scripts/check_overcooked_parity.py").encode()
+    oc_script_parity = str(ROOT / "scripts/check_overcooked_script_parity.py").encode()
+    oc_script_eval = str(ROOT / "scripts/evaluate_overcooked_scripts.py").encode()
+    oc_heldout_eval = str(ROOT / "scripts/evaluate_overcooked_heldout.py").encode()
+    oc_script_response = str(ROOT / "scripts/run_overcooked_script_response.py").encode()
+    oc_determinism = str(ROOT / "scripts/diagnose_hsp_ego_determinism.py").encode()
     lbf_train_script = str(ROOT / "scripts/run_lbf_hsp.py").encode()
     lbf_population_script = str(ROOT / "scripts/run_lbf_hsp_population.py").encode()
     lbf_crossplay_script = str(ROOT / "scripts/evaluate_lbf_hsp_crossplay.py").encode()
@@ -131,6 +139,9 @@ def pending_allocations(processes):
         if any(script in args for script in (baseline_script, fastap_script, cooperation_script, pool_ego_script,
                                              shared_pool_ego_script, lbf_switch_script, nest_script, brdiv_script,
                                              brdiv_ego_script, jaxaht_script, hsp_probe_script, hsp_train_script,
+                                             hsp_ego_script, oc_population_script, oc_parity_script,
+                                             oc_script_parity, oc_script_eval, oc_heldout_eval, oc_script_response,
+                                             oc_determinism,
                                              lbf_train_script, lbf_probe_script, lbf_population_script,
                                              lbf_crossplay_script, lbf_ego_script)):
             flag = b"--expected-peak-mib"
@@ -292,7 +303,7 @@ def launch(run_dir, lock, worker_args, expected_peak, *, python=None):
                           last_free_mib=current["free_mib"])
             cap = reconcile_running_budget(current, total_used, cap)
             report["effective_budget_mib"] = cap
-            if total_used > cap or current["free_mib"] < RESERVE:
+            if used > expected_peak or total_used > cap or current["free_mib"] < RESERVE:
                 report["resource_pressure"] = True
                 stop(child)  # Never stop other project workers to lower the cap.
                 try:
@@ -304,7 +315,8 @@ def launch(run_dir, lock, worker_args, expected_peak, *, python=None):
                                   shared_reduction_deferred=remaining > cap)
                 except BaseException as exc:
                     report["after_stop_budget_check_error"] = str(exc)
-                raise RuntimeError(f"GPU limit reached: project {total_used}/{cap} MiB, free {current['free_mib']} MiB")
+                raise RuntimeError(f"GPU limit reached: worker {used}/{expected_peak} MiB, "
+                                   f"project {total_used}/{cap} MiB, free {current['free_mib']} MiB")
             sampled_at = time.monotonic()
             if sampled_at >= next_report:
                 write_json(run_dir / "monitor.json", report)

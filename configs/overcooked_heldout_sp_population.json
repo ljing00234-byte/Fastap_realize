@@ -1,0 +1,62 @@
+{
+  "implementation": "overcooked-population-gpu-v1",
+  "method": "fcp",
+  "layout": "random3",
+  "horizon": 400,
+  "population_size": 6,
+  "member_seeds": [
+    11001,
+    11002,
+    11003,
+    11004,
+    11005,
+    11006
+  ],
+  "steps_per_member": 10000000,
+  "shaping_horizon": 100000000,
+  "population_entropy_coefficient": 0.0,
+  "gradient_microbatch_size": 400,
+  "checkpoint_interval": 12,
+  "agent": {
+    "hidden_size": 64,
+    "conv_features": [
+      32,
+      64,
+      32
+    ],
+    "activation": "relu",
+    "policy_gain": 0.01,
+    "layer_norm_epsilon": 1e-05,
+    "observation_scale": 1.0
+  },
+  "ppo": {
+    "num_envs": 100,
+    "rollout_length": 400,
+    "update_epochs": 15,
+    "num_minibatches": 1,
+    "learning_rate": 0.0005,
+    "critic_learning_rate": 0.0005,
+    "adam_epsilon": 1e-05,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "clip_epsilon": 0.2,
+    "entropy_coefficient": 0.01,
+    "value_coefficient": 1.0,
+    "max_grad_norm": 10.0,
+    "huber_delta": 10.0,
+    "use_value_norm": true,
+    "use_huber_loss": true,
+    "clip_value_loss": true,
+    "random_roles": true,
+    "shaping_factor": 1.0,
+    "value_norm_beta": 0.99999
+  },
+  "counts": "Joint environment transitions per member; shared PPO buffer contains both player samples.",
+  "checkpoint_selection": "final_only; training and HSP/MEP/FCP populations must never consume this evaluation pool",
+  "scope": "GPU port of released S1 objective and sampling; full environment and numerical parity remain unverified.",
+  "purpose": "heldout_self_play",
+  "execution": {
+    "deterministic_kernels": true
+  },
+  "candidate_save_schedule": "SP source cadence; only final checkpoints enter the held-out pool"
+}

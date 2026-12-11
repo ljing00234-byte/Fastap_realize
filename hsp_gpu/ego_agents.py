@@ -17,6 +17,7 @@ import math
 from flax import linen as nn
 import jax
 import jax.numpy as jnp
+from .deterministic_conv import deterministic_conv_general_dilated
 
 from hsp_gpu.agents import (
     ActionOutput, AgentConfig, EvaluationOutput, HSPAgent, _activation,
@@ -60,7 +61,8 @@ class _CNNFeatures(nn.Module):
         for index, features in enumerate(self.config.conv_features):
             x = nn.Conv(features, (3, 3), strides=(1, 1), padding=((1, 1), (1, 1)),
                         kernel_init=initialization, bias_init=nn.initializers.zeros,
-                        precision=jax.lax.Precision.HIGHEST, name=f"conv_{index}")(x)
+                        precision=jax.lax.Precision.HIGHEST,
+                        conv_general_dilated=deterministic_conv_general_dilated, name=f"conv_{index}")(x)
             x = _activation(self.config.activation, x)
         x = jnp.transpose(x, (0, 3, 1, 2)).reshape((x.shape[0], -1))
         widths = ((2048, self.config.hidden_size) if x.shape[-1] > 20000
