@@ -53,8 +53,10 @@ def build_protocol(config_path):
     if cfg["gradient_microbatch_size"]<=0 or batch*2%cfg["gradient_microbatch_size"]:
         raise ValueError("Gradient microbatch size must partition the shared two-seat buffer")
     sources=[ROOT/"hsp_gpu"/name for name in ("population_training.py","population_runner.py","population_manifest.py",
-        "training.py","agents.py","environment.py","rewards.py","layouts.py","checkpoints.py")]
+        "training.py","agents.py","deterministic_conv.py","execution.py",
+        "environment.py","rewards.py","layouts.py","checkpoints.py")]
     sources += [Path(__file__).resolve(),ROOT/"scripts/gpu2_monitor.py",ROOT/"scripts/hsp-env.sh",
+        ROOT/"scripts/run_nest_experiment1.py",ROOT/"requirements-hsp-gpu-env-lock.txt",
         ROOT/"third_party/HSP/hsp/algorithms/population/mep.py",
         ROOT/"third_party/HSP/hsp/runner/shared/overcooked_runner.py",
         ROOT/"third_party/HSP/hsp/scripts/train_overcooked_mep_stage_1.sh",
@@ -76,6 +78,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir",type=Path)
     parser.add_argument("--config",type=Path,default=ROOT/"configs/overcooked_mep_population.json")
+    parser.add_argument("--action",choices=("train","profile"),default="train")
     parser.add_argument("--updates",type=int,help="Stop after this cumulative population update count; does not change configuration")
     parser.add_argument("--resume",type=Path)
     parser.add_argument("--check-inputs",action="store_true")
@@ -111,6 +114,7 @@ def main():
         atomic_json(args.run_dir/"protocol.json",protocol)
         atomic_json(args.run_dir/"status.json",dict(status="waiting_for_gpu_admission"))
         command=[str(Path(__file__).resolve()),str(args.run_dir),"--config",str(args.config),"--worker",
+            "--action",args.action,
             "--expected-peak-mib",str(args.expected_peak_mib),"--allocator-overhead-mib",str(args.allocator_overhead_mib)]
         if args.updates is not None:command += ["--updates",str(args.updates)]
         if args.resume:command += ["--resume",str(args.resume)]

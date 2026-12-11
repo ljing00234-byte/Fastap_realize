@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import time
 
@@ -70,6 +71,31 @@ def run(run_dir, args, protocol):
     for leaf in jax.tree.leaves(state):
         if not isinstance(leaf,jax.Array) or any(d.platform!="gpu" for d in leaf.devices()):
             raise AssertionError("Population state contains non-GPU arrays")
+    if getattr(args,"action","train")=="profile":
+        write_json(run_dir/"status.json",dict(status="compiling_memory_profile",method=requested["method"]))
+        started=time.monotonic()
+        jax.block_until_ready(state)
+        memory=trainer._compiled_update.lower(state).compile().memory_analysis()
+        if memory is None:
+            raise RuntimeError("Compiler memory estimate is unavailable; training is not admitted")
+        sizes={name:int(getattr(memory,name)) for name in (
+            "argument_size_in_bytes","output_size_in_bytes","temp_size_in_bytes","alias_size_in_bytes")}
+        device_bytes=sizes["argument_size_in_bytes"]+sizes["output_size_in_bytes"]+sizes["temp_size_in_bytes"]-sizes["alias_size_in_bytes"]
+        peak=int(os.environ["FASTAP_EXPECTED_PEAK_MIB"])
+        overhead=int(os.environ["FASTAP_ALLOCATOR_OVERHEAD_MIB"])
+        allocator_bytes=(peak-overhead)*1024**2
+        profile=dict(format="overcooked-population-compiler-memory-v1",method=requested["method"],
+            sizes=sizes,estimated_execution_device_bytes=device_bytes,
+            allocator_budget_bytes=allocator_bytes,memory_margin_mib=128,expected_process_peak_mib=peak,
+            within_compiler_budget=device_bytes+128*1024**2<=allocator_bytes,
+            executed_training_updates=0,runtime_peak_verified=False,
+            caveat="Compilation excludes CUDA context and may omit runtime workspace; live monitoring remains required.")
+        write_json(run_dir/"memory_profile.json",profile)
+        write_json(run_dir/"status.json",dict(status="profile_complete",method=requested["method"],
+            within_compiler_budget=profile["within_compiler_budget"],environment_steps=0,
+            seconds=time.monotonic()-started))
+        print(json.dumps(profile),flush=True)
+        return
     write_json(run_dir/"status.json",dict(status="training",method=requested["method"],
         target_environment_steps=total_updates*cfg.steps_per_update,convergence_verified=False))
     started=time.monotonic();durations=[]
