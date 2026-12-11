@@ -120,6 +120,9 @@ def pending_allocations(processes):
     hsp_train_script = str(ROOT / "scripts/run_hsp_gpu.py").encode()
     hsp_ego_script = str(ROOT / "scripts/run_hsp_ego.py").encode()
     oc_population_script = str(ROOT / "scripts/run_overcooked_population.py").encode()
+    oc_population_benchmark = str(ROOT / "scripts/benchmark_overcooked_population.py").encode()
+    oc_unroll_benchmark = str(ROOT / "scripts/benchmark_overcooked_unroll.py").encode()
+    oc_microbatch_math = str(ROOT / "scripts/diagnose_fcp_microbatch_math.py").encode()
     oc_parity_script = str(ROOT / "scripts/check_overcooked_parity.py").encode()
     oc_script_parity = str(ROOT / "scripts/check_overcooked_script_parity.py").encode()
     oc_script_eval = str(ROOT / "scripts/evaluate_overcooked_scripts.py").encode()
@@ -139,7 +142,8 @@ def pending_allocations(processes):
         if any(script in args for script in (baseline_script, fastap_script, cooperation_script, pool_ego_script,
                                              shared_pool_ego_script, lbf_switch_script, nest_script, brdiv_script,
                                              brdiv_ego_script, jaxaht_script, hsp_probe_script, hsp_train_script,
-                                             hsp_ego_script, oc_population_script, oc_parity_script,
+                                             hsp_ego_script, oc_population_script, oc_population_benchmark,
+                                             oc_unroll_benchmark, oc_microbatch_math, oc_parity_script,
                                              oc_script_parity, oc_script_eval, oc_heldout_eval, oc_script_response,
                                              oc_determinism,
                                              lbf_train_script, lbf_probe_script, lbf_population_script,

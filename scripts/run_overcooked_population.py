@@ -52,6 +52,9 @@ def build_protocol(config_path):
         raise ValueError("MEP uses population entropy .01; FCP uses none")
     if cfg["gradient_microbatch_size"]<=0 or batch*2%cfg["gradient_microbatch_size"]:
         raise ValueError("Gradient microbatch size must partition the shared two-seat buffer")
+    unroll=cfg.get("execution",{}).get("gradient_scan_unroll",1)
+    if type(unroll) is not int or unroll<1:
+        raise ValueError("Gradient scan unroll must be a positive integer")
     sources=[ROOT/"hsp_gpu"/name for name in ("population_training.py","population_runner.py","population_manifest.py",
         "training.py","agents.py","deterministic_conv.py","execution.py",
         "environment.py","rewards.py","layouts.py","checkpoints.py")]

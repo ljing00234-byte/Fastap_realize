@@ -67,7 +67,8 @@ class SharedBatch:
 class SharedPolicyPopulationTrainer:
     def __init__(self, agent, env, config: PPOConfig, *, method, member_seeds,
                  member_target_updates, population_entropy_coefficient=.01,
-                 shaping_horizon=100_000_000, gradient_microbatch_size=400):
+                 shaping_horizon=100_000_000, gradient_microbatch_size=400,
+                 gradient_scan_unroll=1):
         config.validate()
         if method not in ("mep", "fcp") or not member_seeds or len(set(member_seeds)) != len(member_seeds):
             raise ValueError("Use MEP/FCP with unique independent member seeds")
@@ -75,6 +76,8 @@ class SharedPolicyPopulationTrainer:
             raise ValueError("Population updates must contain complete episodes")
         if shaping_horizon <= 0 or population_entropy_coefficient < 0:
             raise ValueError("Invalid shaping horizon or population coefficient")
+        if type(gradient_scan_unroll) is not int or gradient_scan_unroll < 1:
+            raise ValueError("Gradient scan unroll must be a positive integer")
         samples = config.steps_per_update*2
         size = min(gradient_microbatch_size, samples//config.num_minibatches)
         if size <= 0 or samples % config.num_minibatches or (samples//config.num_minibatches) % size:
@@ -84,6 +87,7 @@ class SharedPolicyPopulationTrainer:
         self.member_count, self.member_target_updates = len(member_seeds), member_target_updates
         self.alpha = population_entropy_coefficient if method == "mep" else 0.
         self.shaping_horizon, self.microbatch_size = shaping_horizon, size
+        self.gradient_scan_unroll = gradient_scan_unroll
         # The upstream round robin sorts names lexicographically: 1,10,11,12,2,...
         self.order = jnp.asarray(sorted(range(self.member_count), key=lambda i:f"mep{i+1}"), jnp.int32)
         self.actor_optimizer = optax.chain(optax.clip_by_global_norm(config.max_grad_norm),
@@ -201,7 +205,8 @@ class SharedPolicyPopulationTrainer:
                     current.actor_params,current.critic_params,*data)
                 return (jax.tree.map(jnp.add,actor_sum,ag),jax.tree.map(jnp.add,critic_sum,cg),metric_sum+metrics),None
             (ag,cg,metrics),_=jax.lax.scan(accumulate,(zero_actor,zero_critic,jnp.zeros(5)),
-                (indices.reshape(chunks,self.microbatch_size),value_targets.reshape(chunks,self.microbatch_size)))
+                (indices.reshape(chunks,self.microbatch_size),value_targets.reshape(chunks,self.microbatch_size)),
+                unroll=self.gradient_scan_unroll)
             ag,cg=jax.tree.map(lambda x:x/chunks,(ag,cg))
             au,ao=self.actor_optimizer.update(ag,current.actor_opt_state,current.actor_params)
             cu,co=self.critic_optimizer.update(cg,current.critic_opt_state,current.critic_params)

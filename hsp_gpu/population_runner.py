@@ -33,7 +33,8 @@ def run(run_dir, args, protocol):
     trainer=SharedPolicyPopulationTrainer(agent,env,cfg,method=requested["method"],
         member_seeds=requested["member_seeds"],member_target_updates=per_member_updates,
         population_entropy_coefficient=requested["population_entropy_coefficient"],
-        shaping_horizon=requested["shaping_horizon"],gradient_microbatch_size=requested["gradient_microbatch_size"])
+        shaping_horizon=requested["shaping_horizon"],gradient_microbatch_size=requested["gradient_microbatch_size"],
+        gradient_scan_unroll=requested.get("execution",{}).get("gradient_scan_unroll",1))
     state=trainer.initialize()
     effective=dict(configuration=requested,source_sha256=protocol["source_sha256"])
     candidates={str(i+1):[] for i in range(requested["population_size"])}

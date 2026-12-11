@@ -128,6 +128,9 @@ def build():
         body += para('其中一种observation差异已定位至官方old编码的物体集合合并：玩家持有soup时，同类场景物体可能从编码遍历集合中被覆盖，而真实state中的锅和soup仍然存在。该发现只用于披露输入差异，未修改训练环境。',
                      'One observation difference comes from object-list merging in the released old encoder: when a player holds soup, unowned soup objects can be overwritten in the encoded object collection while remaining in the true state. This documents an input difference; it does not modify the training environment.')
         body += '<a href="verification.json">'+text('检查记录与来源 SHA-256', 'Verification records and source SHA-256')+'</a>'
+    if (out/'fcp-execution.html').exists():
+        body += '<p><a href="fcp-execution.html">'+text('FCP 执行提速、数值检查与 checkpoint 恢复记录',
+            'FCP execution speed, numerical checks and checkpoint restoration')+'</a></p>'
     body += '</section><section id="evaluation">'+text(*sections[3][1:], 'h2')
     body += para('保留training-partner evaluation检查是否学会训练任务。held-out evaluation使用6个独立seeds（11001–11006）训练的self-play final policies，以及经过验证的官方script adapters。脚本尚未移植或验证时不得填入已完成结果。所有伙伴的两个ego seats分别至少100个episodes。',
                  'Retain training-partner evaluation to test learning. Held-out evaluation uses final self-play policies trained with six independent seeds (11001–11006), plus validated official script adapters. Unimplemented or unverified scripts cannot be reported as evaluated. Evaluate each partner for at least 100 episodes per ego seat.')
