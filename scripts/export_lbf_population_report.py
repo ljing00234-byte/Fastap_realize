@@ -151,8 +151,15 @@ def build(run_dir=DEFAULT_RUN, output=DEFAULT_OUTPUT):
     body += '</nav><main><section id="scope">' + text(sections[0][1], sections[0][2], "h2")
     body += text("本轮生成一组具有不同 hidden utility 的 biased candidates，每个 candidate 均与独立的 adaptive partner 联合训练。candidate 指逻辑 role 0，adaptive partner 指逻辑 role 1；两种 role 在训练回合之间随机交换物理位置。",
                  "This experiment generates biased candidates with different hidden utilities, each jointly trained with its own adaptive partner. The candidate is logical role 0 and the adaptive partner is logical role 1; their physical positions are randomized between training episodes.", "p")
-    body += text(f"预定方案包含 {integer(expected)} 个 candidate–partner pairs，形成完整结果后按实际 event vectors 选择 {integer(selection_size)} 个 candidate。当前页面的结果表只纳入已完成训练并具有可读取 frozen evaluation 的 {integer(len(candidates))} 个配对；该数量不等于整个实验已完成。",
-                 f"The planned experiment contains {integer(expected)} candidate–partner pairs and selects {integer(selection_size)} candidates from observed event vectors after all results are available. The results table currently includes only {integer(len(candidates))} pairs with completed training and readable frozen evaluations; this count does not establish completion of the full experiment.", "p")
+    population_complete = (status.get("status") == "complete" and len(candidates) == expected
+                           and len(selected_ids) == len(set(selected_ids)) == selection_size
+                           and set(selected_ids) <= {item["entry"]["candidate_id"] for item in candidates})
+    if population_complete:
+        body += text(f"本轮 {integer(expected)} 个 candidate–partner pairs 已完成规定步数的训练与 frozen evaluation，并依据实际 event vectors 完成 {integer(selection_size)} 人队友集的 selection。队友集生成阶段已结束；后续 cross-play、HSP Stage 2 ego 及 NEST motivation 验证仍需分别开展。",
+                     f"All {integer(expected)} candidate–partner pairs have completed the prescribed training budget and frozen evaluation. Selection of {integer(selection_size)} teammates from observed event vectors is also complete. Population generation has finished; cross-play, HSP Stage 2 ego training and NEST motivation validation remain separate subsequent experiments.", "p")
+    else:
+        body += text(f"预定方案包含 {integer(expected)} 个 candidate–partner pairs，形成完整结果后按实际 event vectors 选择 {integer(selection_size)} 个 candidate。结果表已纳入具有完整训练与 frozen evaluation 记录的 {integer(len(candidates))} 个配对；本轮队友集生成尚未确认全部完成。",
+                     f"The planned experiment contains {integer(expected)} candidate–partner pairs and selects {integer(selection_size)} candidates from observed event vectors after all results are available. The table includes {integer(len(candidates))} pairs with completed training and frozen evaluations; completion of population generation has not yet been confirmed.", "p")
     body += '<div class="note">' + text("官方 HSP 开源库没有 LBF training pipeline。本轮是 HSP S1 的 LBF adaptation；collection-side preferences 主要针对执行习惯，不能预先称为不同 decision strategies。不同 utility 和 seed 也不保证实际 behavior diversity。已有 leftmost candidate 保留为独立 reference，不重新标记为本轮新 utility。",
                  "The official HSP repository has no LBF training pipeline. This is an LBF adaptation of HSP S1. Collection-side preferences primarily concern execution habits and must not be assumed to represent different decision strategies. Different utilities and seeds do not guarantee behavioral diversity. The existing leftmost candidate remains a separate reference and is not relabeled as a new utility.", "p") + '</div>'
 
