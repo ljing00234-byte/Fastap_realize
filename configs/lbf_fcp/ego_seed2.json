@@ -1,0 +1,83 @@
+{
+  "seed": 2,
+  "total_environment_steps": 100000000,
+  "partner_sampling": "uniform_per_episode",
+  "partner_action_selection": "stochastic",
+  "shaping_horizon": 100000000,
+  "recurrent_chunk_length": 10,
+  "ego_policy_id": -1.0,
+  "partner_policy_id_encoding": "(selected_index + 2) / (partner_count + 1)",
+  "environment": {
+    "grid_size": 7,
+    "num_agents": 2,
+    "num_food": 3,
+    "fov": 7,
+    "max_agent_level": 2,
+    "force_coop": true,
+    "horizon": 100,
+    "normalize_reward": true,
+    "penalty": 0.0,
+    "team_reward_reduction": "mean"
+  },
+  "ppo": {
+    "num_envs": 300,
+    "rollout_length": 400,
+    "update_epochs": 15,
+    "num_minibatches": 1,
+    "learning_rate": 0.0005,
+    "critic_learning_rate": 0.0005,
+    "adam_epsilon": 1e-05,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "clip_epsilon": 0.2,
+    "entropy_coefficient": 0.01,
+    "value_coefficient": 1.0,
+    "max_grad_norm": 10.0,
+    "huber_delta": 10.0,
+    "use_value_norm": true,
+    "use_huber_loss": true,
+    "clip_value_loss": true,
+    "random_roles": true,
+    "shaping_factor": 1.0,
+    "value_norm_beta": 0.99999
+  },
+  "implementation": "lbf-fcp-ego-rnn-v1",
+  "stage": "ego_on_frozen_lbf_fcp36",
+  "checkpoint_interval": 16,
+  "selected_pool": "outputs/lbf_fcp/pools/fcp36.json",
+  "partner_count": 36,
+  "final_eval_episodes_per_role": 100,
+  "evaluation_seed": 30001,
+  "budget_rounding": "floor_full_rollouts",
+  "validation": {
+    "interval_updates": 16,
+    "episodes_per_role": 8,
+    "seed": 20001
+  },
+  "monitoring": {
+    "rolling_window_updates": 20
+  },
+  "execution": {
+    "gradient_accumulation_chunks": 32,
+    "compact_rollout_observations": false,
+    "deterministic_kernels": true
+  },
+  "agent": {
+    "hidden_sizes": [
+      64,
+      64
+    ],
+    "input_scale": 1.0,
+    "activation": "relu",
+    "layer_norm_epsilon": 1e-05,
+    "feature_normalization": true,
+    "hidden_size": 64
+  },
+  "scope": "LBF FCP adaptation: one recurrent ego against12 self-play policies x3 frozen checkpoints; 3 independent ego seeds; training-pool evaluation is not held-out generalization.",
+  "differences_from_overcooked": [
+    "LBF uses the pinned Jumanji7x7 forced-cooperation environment, native15-dimensional vector observations and an MLP encoder; native episode horizon remains100 while PPO rollout remains400.",
+    "Native team reward is the mean of per-agent rewards; complete collection yields0.5. No hidden reward or dense shaping is added.",
+    "Float32 rollout storage preserves negative vector values. Shared PPO, GAE, ValueNorm, Adam, clipping and15epochs are reused without changing their mathematics.",
+    "Official HSP supplies no LBF experiment; this is an environment adaptation, not an author-provided LBF baseline."
+  ]
+}
