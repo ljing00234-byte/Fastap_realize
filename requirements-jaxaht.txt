@@ -1,3 +1,0 @@
-# Official source is pinned and checked by scripts/setup-jaxaht.sh/run_jaxaht.py.
-# Python >=3.11,<3.12; official JAX 0.5.3 / CUDA 12 extras.
--e ./third_party/JaxAHT[cuda12,test]

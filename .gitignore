@@ -5,9 +5,6 @@ envs/
 .cache/
 .conda/
 third_party/epymarl/
-third_party/JaxMARL/
-third_party/JaxAHT/
-third_party/HSP/
 tmp/
 .tmp/
 __pycache__/
@@ -29,10 +26,8 @@ wandb/
 *.safetensors
 *.onnx
 
-# Reproducible FCP experiment reports; commit exporters, not measured run data.
-reports/fcp-overcooked-ego/
-reports/fcp-overcooked-ego-preview/
-reports/experiment-summary/
+# Local generated reports and experiment data are not source code.
+reports/
 
 # Credentials and local application state
 .env

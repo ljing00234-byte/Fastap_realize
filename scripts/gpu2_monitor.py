@@ -112,42 +112,13 @@ def pending_allocations(processes):
     pool_ego_script = str(ROOT / "scripts/train_lbf_pool_ego.py").encode()
     shared_pool_ego_script = str(ROOT / "scripts/train_pool_ego.py").encode()
     lbf_switch_script = str(ROOT / "scripts/evaluate_lbf_ego_switch.py").encode()
-    nest_script = str(ROOT / "scripts/run_nest_experiment1.py").encode()
-    brdiv_script = str(ROOT / "scripts/run_brdiv_pilot.py").encode()
-    brdiv_ego_script = str(ROOT / "scripts/run_brdiv_ego.py").encode()
-    jaxaht_script = str(ROOT / "scripts/run_jaxaht.py").encode()
-    hsp_probe_script = str(ROOT / "scripts/check_hsp_gpu_env.py").encode()
-    hsp_train_script = str(ROOT / "scripts/run_hsp_gpu.py").encode()
-    hsp_ego_script = str(ROOT / "scripts/run_hsp_ego.py").encode()
-    oc_population_script = str(ROOT / "scripts/run_overcooked_population.py").encode()
-    oc_population_benchmark = str(ROOT / "scripts/benchmark_overcooked_population.py").encode()
-    oc_unroll_benchmark = str(ROOT / "scripts/benchmark_overcooked_unroll.py").encode()
-    oc_microbatch_math = str(ROOT / "scripts/diagnose_fcp_microbatch_math.py").encode()
-    oc_parity_script = str(ROOT / "scripts/check_overcooked_parity.py").encode()
-    oc_script_parity = str(ROOT / "scripts/check_overcooked_script_parity.py").encode()
-    oc_script_eval = str(ROOT / "scripts/evaluate_overcooked_scripts.py").encode()
-    oc_heldout_eval = str(ROOT / "scripts/evaluate_overcooked_heldout.py").encode()
-    oc_script_response = str(ROOT / "scripts/run_overcooked_script_response.py").encode()
-    oc_determinism = str(ROOT / "scripts/diagnose_hsp_ego_determinism.py").encode()
-    lbf_train_script = str(ROOT / "scripts/run_lbf_hsp.py").encode()
-    lbf_population_script = str(ROOT / "scripts/run_lbf_hsp_population.py").encode()
-    lbf_crossplay_script = str(ROOT / "scripts/evaluate_lbf_hsp_crossplay.py").encode()
-    lbf_ego_script = str(ROOT / "scripts/run_lbf_hsp_ego.py").encode()
-    lbf_probe_script = str(ROOT / "scripts/check_lbf_gpu_env.py").encode()
     for pid, used in processes.items():
         try:
             args = (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\0")
         except FileNotFoundError:
             continue
         if any(script in args for script in (baseline_script, fastap_script, cooperation_script, pool_ego_script,
-                                             shared_pool_ego_script, lbf_switch_script, nest_script, brdiv_script,
-                                             brdiv_ego_script, jaxaht_script, hsp_probe_script, hsp_train_script,
-                                             hsp_ego_script, oc_population_script, oc_population_benchmark,
-                                             oc_unroll_benchmark, oc_microbatch_math, oc_parity_script,
-                                             oc_script_parity, oc_script_eval, oc_heldout_eval, oc_script_response,
-                                             oc_determinism,
-                                             lbf_train_script, lbf_probe_script, lbf_population_script,
-                                             lbf_crossplay_script, lbf_ego_script)):
+                                             shared_pool_ego_script, lbf_switch_script)):
             flag = b"--expected-peak-mib"
             peak = int(args[args.index(flag) + 1]) if flag in args else BASELINE_PEAK
         elif smoke_script in args or pp_switch_script in args or cn_switch_script in args:
