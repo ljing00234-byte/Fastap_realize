@@ -32,6 +32,7 @@ wandb/
 # Reproducible FCP experiment reports; commit exporters, not measured run data.
 reports/fcp-overcooked-ego/
 reports/fcp-overcooked-ego-preview/
+reports/experiment-summary/
 
 # Credentials and local application state
 .env
